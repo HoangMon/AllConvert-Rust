@@ -2279,32 +2279,34 @@ impl AllConvertApp {
                 .show(ui, |ui| {
                     ui.label(RichText::new(tr(lang, "help.shortcuts")).size(15.0).strong());
                     ui.add_space(6.0);
-                    for (k, d) in [
-                        ("Ctrl + O", "Add files / Thêm tệp nhanh"),
-                        ("Ctrl + Space", "Toggle Radial Donut Wheel / Mở Vòng xoay nhanh"),
-                        ("Tab / Mouse Wheel", "Flip Donut Wheel face (1/2) / Đổi mặt vòng xoay"),
-                        ("F2", "Open Settings / Mở Cài đặt"),
-                        ("Ctrl + L", "Diagnostics & Logs / Xem Nhật ký"),
-                        ("Esc", "Back to Convert view / Quay lại màn hình chính"),
+                    for (k, desc_key) in [
+                        ("Ctrl + O", "help.sc.open"),
+                        ("Ctrl + Space", "help.sc.wheel"),
+                        ("Ctrl + Drag", "help.sc.ctrl_drag"),
+                        ("Tab / Mouse Wheel", "help.sc.flip"),
+                        ("Delete", "help.sc.delete"),
+                        ("F2", "help.sc.settings"),
+                        ("Ctrl + L", "help.sc.logs"),
+                        ("Esc", "help.sc.esc"),
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(k).monospace().strong().color(palette.primary));
-                            ui.label(format!("— {d}"));
+                            ui.label(format!("— {}", tr(lang, desc_key)));
                         });
                     }
 
                     ui.add_space(14.0);
                     ui.label(RichText::new(tr(lang, "help.templates")).size(15.0).strong());
                     ui.add_space(6.0);
-                    for (tok, desc) in [
-                        ("(p)", "Source parent folder / Thư mục chứa tệp gốc"),
-                        ("(p:d), (p:p), (p:v), (p:m)", "Desktop, Pictures, Videos, Music"),
-                        ("(f) / (F)", "Filename without extension (original / UPPER)"),
-                        ("(o) / (O)", "Output extension (lower / UPPER)"),
-                        ("(i) / (I)", "Input extension (lower / UPPER)"),
-                        ("(d0), (d1)", "Parent / Grandparent folder name"),
-                        ("(n:i) / (n:c)", "Batch index / total count"),
-                        ("(d:yyyyMMdd)", "Current date/time format"),
+                    for (tok, desc_key) in [
+                        ("(p)", "help.tpl.p"),
+                        ("(p:d), (p:p), (p:v), (p:m)", "help.tpl.pk"),
+                        ("(f) / (F)", "help.tpl.f"),
+                        ("(o) / (O)", "help.tpl.o"),
+                        ("(i) / (I)", "help.tpl.i"),
+                        ("(d0), (d1)", "help.tpl.d"),
+                        ("(n:i) / (n:c)", "help.tpl.n"),
+                        ("(d:yyyyMMdd)", "help.tpl.date"),
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -2313,7 +2315,7 @@ impl AllConvertApp {
                                     .strong()
                                     .color(palette.accent_banner_fg),
                             );
-                            ui.label(format!("— {desc}"));
+                            ui.label(format!("— {}", tr(lang, desc_key)));
                         });
                     }
                 });
