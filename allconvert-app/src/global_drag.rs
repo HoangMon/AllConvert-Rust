@@ -147,6 +147,29 @@ impl GlobalDragWatcher {
         }
     }
 
+    /// Trims unused startup, shader-compiler, and idle heap pages while keeping the
+    /// OpenGL (`egui`/`glow`) context 100% alive and warm for instant wakeup.
+    pub fn trim_working_set() {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentProcess, SetProcessWorkingSetSize,
+            };
+            unsafe {
+                let heap = GetProcessHeap();
+                if !heap.is_null() {
+                    let _ = HeapCompact(heap, 0);
+                }
+                let _ = SetProcessWorkingSetSize(
+                    GetCurrentProcess(),
+                    usize::MAX,
+                    usize::MAX,
+                );
+            }
+        }
+    }
+
     #[cfg(windows)]
     fn is_key_down(vk: i32) -> bool {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;

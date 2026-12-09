@@ -280,8 +280,7 @@ impl PdfEngine {
         on_progress: &dyn Fn(f32),
     ) -> Result<(), String> {
         on_progress(0.15);
-        let img = image::open(input_path)
-            .map_err(|e| format!("Failed to open image '{}': {e}", input_path.display()))?;
+        let img = ImageEngine::decode_image(input_path, "")?;
         let img = ImageEngine::apply_transforms(img, preset);
         let rgb = img.to_rgb8();
         let (img_w, img_h) = rgb.dimensions();

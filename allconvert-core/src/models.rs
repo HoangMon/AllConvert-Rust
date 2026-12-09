@@ -171,7 +171,10 @@ impl OutputType {
 pub fn category_for_extension(ext: &str) -> FileCategory {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "gif" | "ico" | "avif"
-        | "heic" | "heif" | "svg" => FileCategory::Image,
+        | "heic" | "heif" | "svg" | "psd" | "dng" | "cr2" | "nef" | "arw" | "orf" | "rw2"
+        | "pef" | "raf" | "srw" | "tga" | "qoi" | "exr" | "hdr" | "ppm" | "pgm" | "pbm" => {
+            FileCategory::Image
+        }
         "pdf" | "txt" | "md" | "markdown" | "log" | "csv" | "json" | "xml" => {
             FileCategory::Document
         }
@@ -412,7 +415,9 @@ impl Default for AppSettings {
 
 pub fn default_presets() -> Vec<ConversionPreset> {
     let img_inputs: Vec<String> = vec![
-        "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "ico", "pdf",
+        "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "ico", "pdf", "psd", "heic",
+        "heif", "avif", "dng", "cr2", "nef", "arw", "orf", "rw2", "pef", "raf", "srw", "tga",
+        "qoi", "exr", "hdr",
     ]
     .into_iter()
     .map(String::from)

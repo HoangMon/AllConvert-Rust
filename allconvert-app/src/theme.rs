@@ -117,9 +117,10 @@ impl ThemePalette {
     }
 }
 
-/// Loads Windows `Segoe UI` and `Consolas` fonts so Vietnamese diacritics render crisply.
+/// Loads Windows `Segoe UI` and `Consolas` fonts so Vietnamese diacritics render crisply
+/// with minimal RAM footprint (no redundant embedded fallback fonts).
 pub fn configure_vietnamese_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
 
     let ui_font_candidates = [
         r"C:\Windows\Fonts\segoeui.ttf",
@@ -131,9 +132,11 @@ pub fn configure_vietnamese_fonts(ctx: &egui::Context) {
             fonts
                 .font_data
                 .insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
-                family.insert(0, "segoe_ui".to_owned());
-            }
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("segoe_ui".to_owned());
             break;
         }
     }
@@ -147,11 +150,25 @@ pub fn configure_vietnamese_fonts(ctx: &egui::Context) {
             fonts
                 .font_data
                 .insert("consolas".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
-                family.insert(0, "consolas".to_owned());
-            }
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push("consolas".to_owned());
             break;
         }
+    }
+    if fonts
+        .families
+        .get(&FontFamily::Monospace)
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("segoe_ui".to_owned());
     }
 
     ctx.set_fonts(fonts);

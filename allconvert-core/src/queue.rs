@@ -294,10 +294,11 @@ impl ConversionManager {
             "mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "flv" | "m4v"
         );
         if job.preset.output_type.category() == FileCategory::Image && !src_is_video {
-            return ImageEngine::convert(
+            return ImageEngine::convert_with_ffmpeg(
                 &job.input_path,
                 &job.output_path,
                 &job.preset,
+                &settings.custom_ffmpeg_path,
                 on_progress,
             );
         }

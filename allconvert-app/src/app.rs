@@ -76,6 +76,12 @@ pub struct AllConvertApp {
     wheel_edit_cat: FileCategory,
     wheel_edit_face: usize,
     wheel_edit_slice: usize,
+    applied_dark_mode: Option<bool>,
+    cached_palette: ThemePalette,
+    started_at: std::time::Instant,
+    startup_trimmed: bool,
+    was_background: bool,
+    last_mem_trim: std::time::Instant,
 }
 
 impl AllConvertApp {
@@ -83,7 +89,8 @@ impl AllConvertApp {
         configure_vietnamese_fonts(&cc.egui_ctx);
         let mut settings = SettingsStore::load();
         settings.start_with_windows = WindowsIntegration::is_start_with_windows_enabled();
-        apply_theme(&cc.egui_ctx, settings.dark_mode);
+        let cached_palette = apply_theme(&cc.egui_ctx, settings.dark_mode);
+        let initial_dark = settings.dark_mode;
 
         let manager = ConversionManager::new();
         manager.log("AllConvert Rust initialized.");
@@ -112,6 +119,12 @@ impl AllConvertApp {
             wheel_edit_cat: FileCategory::Image,
             wheel_edit_face: 0,
             wheel_edit_slice: 0,
+            applied_dark_mode: Some(initial_dark),
+            cached_palette,
+            started_at: std::time::Instant::now(),
+            startup_trimmed: false,
+            was_background: false,
+            last_mem_trim: std::time::Instant::now(),
         };
 
         if !launch.files.is_empty() {
@@ -464,10 +477,21 @@ impl eframe::App for AllConvertApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let palette = apply_theme(ctx, self.settings.dark_mode);
-        self.settings
-            .radial_wheel
-            .sync_from_presets(&self.settings.presets);
+        if self.applied_dark_mode != Some(self.settings.dark_mode) {
+            self.cached_palette = apply_theme(ctx, self.settings.dark_mode);
+            self.applied_dark_mode = Some(self.settings.dark_mode);
+        }
+        let palette = self.cached_palette;
+
+        // Sync Preset Studio -> Radial Wheel only when needed (Settings/Wheel/Overlay)
+        if self.view == ActiveView::Settings
+            || self.view == ActiveView::Wheel
+            || self.floating_overlay.is_some()
+        {
+            self.settings
+                .radial_wheel
+                .sync_from_presets(&self.settings.presets);
+        }
         self.handle_shortcuts(ctx);
         self.handle_dropped_files(ctx);
         self.poll_ffmpeg_download();
@@ -481,6 +505,27 @@ impl eframe::App for AllConvertApp {
         if has_active || self.is_downloading_ffmpeg {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
+
+        // Trim unused startup/idle heap pages while keeping the OpenGL context 100% alive
+        let is_bg = ctx.input(|i| {
+            i.viewport().minimized.unwrap_or(false) || !i.viewport().focused.unwrap_or(true)
+        });
+        if !has_active && self.floating_overlay.is_none() {
+            if !self.startup_trimmed && self.started_at.elapsed() >= std::time::Duration::from_millis(700) {
+                self.startup_trimmed = true;
+                self.last_mem_trim = std::time::Instant::now();
+                GlobalDragWatcher::trim_working_set();
+            } else if is_bg
+                && (!self.was_background
+                    || self.last_mem_trim.elapsed() >= std::time::Duration::from_secs(15))
+            {
+                self.last_mem_trim = std::time::Instant::now();
+                GlobalDragWatcher::trim_working_set();
+            } else if !self.startup_trimmed {
+                ctx.request_repaint_after(std::time::Duration::from_millis(350));
+            }
+        }
+        self.was_background = is_bg;
 
         // Top Navigation Header
         egui::TopBottomPanel::top("top_header")

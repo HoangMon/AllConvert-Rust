@@ -78,6 +78,10 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport,
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        multisampling: 0,
+        persist_window: false,
         ..Default::default()
     };
 
