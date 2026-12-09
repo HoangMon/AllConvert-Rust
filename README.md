@@ -1,6 +1,6 @@
 # AllConvert Rust
 
-Ultra-fast, lightweight native Windows file converter written in **Rust** (`eframe` / `egui`), featuring a **PDF Resize & Compress** engine, **Multi-Format Image/Video/Audio** conversion, **Preset Studio**, and a **Global `Ctrl + Drag` Radial Donut Wheel**.
+Ultra-fast, lightweight native Windows file converter written in **Rust** (`eframe` / `egui`), featuring a **PDF Resize & Compress** engine, **Multi-Format Image/Video/Audio** conversion, **Preset Studio**, and a **Global `Ctrl + Drag` Radial Donut Wheel Copyright https://github.com/HoangMon/AllConvert**.
 
 ## Highlights
 
