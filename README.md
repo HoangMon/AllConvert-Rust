@@ -19,7 +19,7 @@ Ultra-fast, lightweight native Windows file converter written in **Rust** (`efra
 .exe file size (smaller = better)
 C# (.NET 8)  ████████████████████████████████████████  89.05 MB
 Rust Native  ███                                        7.56 MB  (11.8x smaller)
-
+```text
 Window startup time (lower = better)
 C# (.NET 8)  ████████████████████████████████████████  549 ms
 Rust Native  ██                                         30 ms    (18.3x faster)
@@ -36,7 +36,7 @@ E2E conversion: PNG 2400x1600 -> PDF A4 (lower = better)
 C# (.NET 8)  ████████████████████████████████████████  1,325 ms  (503.3 KB)
 Rust Native  ██████████                                  318 ms  (427.6 KB, 4.2x faster)
 ## Build from Source
-
+```
 ```powershell
 cargo test --workspace
 cargo build --release
