@@ -36,6 +36,8 @@ Rust Native  ███████████████                      
 E2E conversion: PNG 2400x1600 -> PDF A4 (lower = better)
 C# (.NET 8)  ████████████████████████████████████████  1,325 ms  (503.3 KB)
 Rust Native  ██████████                                  318 ms  (427.6 KB, 4.2x faster)
+Benchmark result:
+BENCHMARK.md
 ```
 ## Build from Source
 ```powershell
