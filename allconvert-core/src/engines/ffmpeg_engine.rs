@@ -1,0 +1,356 @@
+use crate::models::{ConversionPreset, FileCategory, HardwareAccelerationMode, OutputType};
+use crate::settings::SettingsStore;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct FfmpegEngine;
+
+impl FfmpegEngine {
+    pub fn find_ffmpeg(custom_path: &str) -> Option<PathBuf> {
+        if !custom_path.trim().is_empty() {
+            let p = PathBuf::from(custom_path.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("ffmpeg.exe"));
+                candidates.push(dir.join("tools").join("ffmpeg.exe"));
+            }
+        }
+        candidates.push(SettingsStore::tools_dir().join("ffmpeg.exe"));
+
+        // Also check common C# AllConvert local appdata path so users share installed FFmpeg!
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(&local).join("AllConvert").join("tools").join("ffmpeg.exe"));
+        }
+
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return Some(found);
+        }
+
+        // Check PATH
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let exe = dir.join("ffmpeg.exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+
+        None
+    }
+
+    pub fn build_args(
+        input_path: &Path,
+        output_path: &Path,
+        preset: &ConversionPreset,
+        hw_accel: HardwareAccelerationMode,
+    ) -> Vec<String> {
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-progress".to_string(),
+            "pipe:1".to_string(),
+            "-i".to_string(),
+            input_path.to_string_lossy().to_string(),
+        ];
+
+        match preset.output_type.category() {
+            FileCategory::Audio => {
+                args.push("-vn".to_string());
+                // Audio filters (speed / pitch)
+                let mut af = Vec::new();
+                if (preset.audio_speed - 1.0).abs() > 0.01 {
+                    let s = preset.audio_speed.clamp(0.5, 2.0);
+                    af.push(format!("atempo={s:.3}"));
+                }
+                if preset.audio_pitch_semitones.abs() > 0.05 {
+                    let factor = 2.0f32.powf(preset.audio_pitch_semitones / 12.0);
+                    af.push(format!(
+                        "asetrate=44100*{factor:.4},aresample=44100,atempo={:.4}",
+                        (1.0 / factor).clamp(0.5, 2.0)
+                    ));
+                }
+                if !af.is_empty() {
+                    args.push("-af".to_string());
+                    args.push(af.join(","));
+                }
+
+                let br = format!("{}k", preset.audio_bitrate_kbps.clamp(64, 320));
+                match preset.output_type {
+                    OutputType::Mp3 => {
+                        args.extend(["-c:a".into(), "libmp3lame".into(), "-b:a".into(), br]);
+                    }
+                    OutputType::Flac => {
+                        args.extend(["-c:a".into(), "flac".into()]);
+                    }
+                    OutputType::Wav => {
+                        args.extend(["-c:a".into(), "pcm_s16le".into()]);
+                    }
+                    OutputType::Aac | OutputType::M4a => {
+                        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), br]);
+                    }
+                    OutputType::Ogg => {
+                        args.extend(["-c:a".into(), "libvorbis".into(), "-b:a".into(), br]);
+                    }
+                    OutputType::Opus => {
+                        args.extend(["-c:a".into(), "libopus".into(), "-b:a".into(), br]);
+                    }
+                    _ => {}
+                }
+            }
+            FileCategory::Video | FileCategory::Image => {
+                // Video or Animated GIF
+                let mut vf = Vec::new();
+                if (preset.scale_percent - 100.0).abs() > 0.1 && preset.scale_percent > 5.0 {
+                    let f = preset.scale_percent / 100.0;
+                    vf.push(format!("scale=trunc(iw*{f:.4}/2)*2:trunc(ih*{f:.4}/2)*2"));
+                }
+                match preset.rotation_degrees.rem_euclid(360) {
+                    90 => vf.push("transpose=1".into()),
+                    180 => vf.push("transpose=1,transpose=1".into()),
+                    270 => vf.push("transpose=2".into()),
+                    _ => {}
+                }
+
+                if preset.output_type == OutputType::Gif {
+                    let fps = if preset.video_fps > 0 {
+                        preset.video_fps.clamp(5, 30)
+                    } else {
+                        15
+                    };
+                    vf.push(format!("fps={fps}"));
+                    vf.push("split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse".into());
+                    args.extend(["-vf".into(), vf.join(",")]);
+                } else {
+                    if !vf.is_empty() {
+                        args.extend(["-vf".into(), vf.join(",")]);
+                    }
+                    if preset.video_fps > 0 {
+                        args.extend(["-r".into(), preset.video_fps.to_string()]);
+                    }
+                    let vcodec = match preset.output_type {
+                        OutputType::Webm => "libvpx-vp9",
+                        _ => match hw_accel {
+                            HardwareAccelerationMode::Nvenc => "h264_nvenc",
+                            HardwareAccelerationMode::Amf => "h264_amf",
+                            HardwareAccelerationMode::Qsv => "h264_qsv",
+                            _ => "libx264",
+                        },
+                    };
+                    args.extend(["-c:v".into(), vcodec.into()]);
+                    if vcodec == "libx264" {
+                        args.extend([
+                            "-crf".into(),
+                            preset.video_crf.clamp(14, 40).to_string(),
+                            "-preset".into(),
+                            "fast".into(),
+                            "-pix_fmt".into(),
+                            "yuv420p".into(),
+                        ]);
+                    }
+                    if preset.enable_audio {
+                        let acodec = if preset.output_type == OutputType::Webm {
+                            "libopus"
+                        } else {
+                            "aac"
+                        };
+                        args.extend([
+                            "-c:a".into(),
+                            acodec.into(),
+                            "-b:a".into(),
+                            format!("{}k", preset.audio_bitrate_kbps.clamp(64, 320)),
+                        ]);
+                    } else {
+                        args.push("-an".into());
+                    }
+                }
+            }
+            FileCategory::Document => {}
+        }
+
+        if !preset.custom_ffmpeg_args.trim().is_empty() {
+            for tok in preset.custom_ffmpeg_args.split_whitespace() {
+                args.push(tok.to_string());
+            }
+        }
+
+        args.push(output_path.to_string_lossy().to_string());
+        args
+    }
+
+    pub fn convert(
+        ffmpeg_exe: &Path,
+        input_path: &Path,
+        output_path: &Path,
+        preset: &ConversionPreset,
+        hw_accel: HardwareAccelerationMode,
+        cancel_flag: &AtomicBool,
+        on_progress: &dyn Fn(f32),
+    ) -> Result<(), String> {
+        if let Some(parent) = output_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        let total_secs = Self::probe_duration_secs(ffmpeg_exe, input_path).unwrap_or(0.0);
+        let args = Self::build_args(input_path, output_path, preset, hw_accel);
+
+        let mut cmd = Command::new(ffmpeg_exe);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start FFmpeg: {e}"))?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    return Err("Canceled by user".to_string());
+                }
+                if let Some(us_str) = line.strip_prefix("out_time_us=") {
+                    if let Ok(us) = us_str.trim().parse::<f64>() {
+                        if total_secs > 0.1 {
+                            let pct = ((us / 1_000_000.0) / total_secs).clamp(0.0, 0.99) as f32;
+                            on_progress(pct);
+                        }
+                    }
+                }
+            }
+        }
+
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if output.status.success() {
+            on_progress(1.0);
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!("FFmpeg error: {}", stderr.trim()))
+        }
+    }
+
+    fn probe_duration_secs(ffmpeg_exe: &Path, input_path: &Path) -> Option<f64> {
+        let mut cmd = Command::new(ffmpeg_exe);
+        cmd.args(["-i", &input_path.to_string_lossy()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd.output().ok()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for line in stderr.lines() {
+            if let Some(idx) = line.find("Duration:") {
+                let rest = &line[idx + 9..];
+                let token = rest.split(',').next()?.trim();
+                let parts: Vec<&str> = token.split(':').collect();
+                if parts.len() == 3 {
+                    let h: f64 = parts[0].parse().ok()?;
+                    let m: f64 = parts[1].parse().ok()?;
+                    let s: f64 = parts[2].parse().ok()?;
+                    return Some(h * 3600.0 + m * 60.0 + s);
+                }
+            }
+        }
+        None
+    }
+
+    /// 1-click FFmpeg installer via Windows PowerShell (downloads essentials zip to `%LOCALAPPDATA%\AllConvertRust\tools\ffmpeg.exe`).
+    pub fn download_ffmpeg_to_tools() -> Result<PathBuf, String> {
+        let tools_dir = SettingsStore::tools_dir();
+        std::fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
+        let dest_exe = tools_dir.join("ffmpeg.exe");
+        let zip_path = tools_dir.join("ffmpeg.zip");
+        let extract_dir = tools_dir.join("extract_tmp");
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile '{}'; \
+             if (Test-Path '{}') {{ Remove-Item -Recurse -Force '{}' }}; \
+             Expand-Archive -Path '{}' -DestinationPath '{}' -Force; \
+             $ff = Get-ChildItem -Path '{}' -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1; \
+             if (-not $ff) {{ throw 'ffmpeg.exe not found in archive' }}; \
+             Copy-Item -Path $ff.FullName -Destination '{}' -Force; \
+             Remove-Item -Force '{}'; \
+             Remove-Item -Recurse -Force '{}'",
+            zip_path.display(),
+            extract_dir.display(),
+            extract_dir.display(),
+            zip_path.display(),
+            extract_dir.display(),
+            extract_dir.display(),
+            dest_exe.display(),
+            zip_path.display(),
+            extract_dir.display(),
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if out.status.success() && dest_exe.is_file() {
+            Ok(dest_exe)
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(format!("FFmpeg download failed: {}", err.trim()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_mp3_and_mp4_args_cleanly() {
+        let mut p = ConversionPreset {
+            output_type: OutputType::Mp3,
+            audio_bitrate_kbps: 256,
+            audio_speed: 1.25,
+            ..Default::default()
+        };
+        let args = FfmpegEngine::build_args(
+            Path::new("a.wav"),
+            Path::new("a.mp3"),
+            &p,
+            HardwareAccelerationMode::Auto,
+        );
+        assert!(args.contains(&"libmp3lame".to_string()));
+        assert!(args.contains(&"256k".to_string()));
+        assert!(args.iter().any(|a| a.contains("atempo=1.250")));
+
+        p.output_type = OutputType::Mp4;
+        p.scale_percent = 50.0;
+        let vargs = FfmpegEngine::build_args(
+            Path::new("v.mov"),
+            Path::new("v.mp4"),
+            &p,
+            HardwareAccelerationMode::Nvenc,
+        );
+        assert!(vargs.contains(&"h264_nvenc".to_string()));
+        assert!(vargs.iter().any(|a| a.contains("scale=trunc")));
+    }
+}

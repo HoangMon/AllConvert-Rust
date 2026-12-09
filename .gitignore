@@ -1,0 +1,6 @@
+/target/
+/release/
+*.pdb
+*.log
+.DS_Store
+Thumbs.db

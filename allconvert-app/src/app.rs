@@ -1,0 +1,2362 @@
+use crate::donut_widget::show_donut_wheel_ex;
+use crate::global_drag::{GlobalDragEvent, GlobalDragWatcher};
+use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
+use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
+use allconvert_core::engines::ffmpeg_engine::FfmpegEngine;
+use allconvert_core::engines::pdf_engine::PdfEngine;
+use allconvert_core::i18n::{
+    tr, tr_hw_accel, tr_pdf_fit, tr_pdf_orientation, tr_pdf_size, tr_post_action, Lang,
+};
+use allconvert_core::models::{
+    AppSettings, ConversionPreset, FileCategory, HardwareAccelerationMode,
+    InputPostConversionAction, JobStatus, OutputType, PdfFitMode, PdfPageOrientation,
+    PdfPageSizeMode,
+};
+use allconvert_core::queue::ConversionManager;
+use allconvert_core::settings::SettingsStore;
+use allconvert_core::template::OutputPathTemplateEngine;
+use allconvert_core::windows_integration::WindowsIntegration;
+use egui::{
+    Align, Color32, ComboBox, CornerRadius, Frame, Key, Layout, Margin, RichText, ScrollArea,
+    Stroke, Ui, Vec2,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveView {
+    Convert,
+    Wheel,
+    Settings,
+    Help,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Presets,
+    RadialWheel,
+    Diagnostics,
+}
+
+pub struct StartupLaunch {
+    pub initial_view: ActiveView,
+    pub convert_preset_name: Option<String>,
+    pub files: Vec<PathBuf>,
+}
+
+struct FloatingWheelState {
+    anchor_pos: egui::Pos2,
+    category: FileCategory,
+    face_idx: usize,
+    hovered_files: Vec<PathBuf>,
+    last_hovered_slice: Option<DonutSlice>,
+    released_at: Option<std::time::Instant>,
+}
+
+pub struct AllConvertApp {
+    settings: AppSettings,
+    manager: ConversionManager,
+    drag_watcher: GlobalDragWatcher,
+    floating_overlay: Option<FloatingWheelState>,
+    view: ActiveView,
+    settings_tab: SettingsTab,
+    selected_preset_idx: usize,
+    editing_preset_idx: usize,
+    donut_category: FileCategory,
+    donut_face_idx: usize,
+    pending_wheel_files: Vec<PathBuf>,
+    toast_message: Option<(String, bool)>,
+    ffmpeg_downloading: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    is_downloading_ffmpeg: bool,
+    input_exts_buffer: String,
+    last_edited_preset_id: String,
+    selected_job_ids: HashSet<String>,
+    wheel_edit_cat: FileCategory,
+    wheel_edit_face: usize,
+    wheel_edit_slice: usize,
+}
+
+impl AllConvertApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: StartupLaunch) -> Self {
+        configure_vietnamese_fonts(&cc.egui_ctx);
+        let mut settings = SettingsStore::load();
+        settings.start_with_windows = WindowsIntegration::is_start_with_windows_enabled();
+        apply_theme(&cc.egui_ctx, settings.dark_mode);
+
+        let manager = ConversionManager::new();
+        manager.log("AllConvert Rust initialized.");
+
+        let drag_watcher =
+            GlobalDragWatcher::start(settings.enable_ctrl_drag_wheel, cc.egui_ctx.clone());
+
+        let mut app = Self {
+            settings,
+            manager,
+            drag_watcher,
+            floating_overlay: None,
+            view: launch.initial_view,
+            settings_tab: SettingsTab::General,
+            selected_preset_idx: 0,
+            editing_preset_idx: 0,
+            donut_category: FileCategory::Image,
+            donut_face_idx: 0,
+            pending_wheel_files: Vec::new(),
+            toast_message: None,
+            ffmpeg_downloading: Arc::new(Mutex::new(None)),
+            is_downloading_ffmpeg: false,
+            input_exts_buffer: String::new(),
+            last_edited_preset_id: String::new(),
+            selected_job_ids: HashSet::new(),
+            wheel_edit_cat: FileCategory::Image,
+            wheel_edit_face: 0,
+            wheel_edit_slice: 0,
+        };
+
+        if !launch.files.is_empty() {
+            app.donut_category = DonutProfileSelector::dominant_category(&launch.files);
+            if let Some(preset_name) = launch.convert_preset_name {
+                let preset = app
+                    .settings
+                    .presets
+                    .iter()
+                    .find(|p| p.full_name.eq_ignore_ascii_case(&preset_name))
+                    .cloned()
+                    .unwrap_or_else(|| app.settings.presets[0].clone());
+                app.manager
+                    .enqueue_batch(launch.files, preset, app.settings.clone());
+            } else if launch.initial_view == ActiveView::Wheel {
+                app.pending_wheel_files = launch.files;
+            } else {
+                let preset = app.current_preset();
+                app.manager
+                    .enqueue_batch(launch.files, preset, app.settings.clone());
+            }
+        }
+
+        app
+    }
+
+    fn lang(&self) -> Lang {
+        Lang::from_code(&self.settings.language)
+    }
+
+    fn current_preset(&self) -> ConversionPreset {
+        self.settings
+            .presets
+            .get(self.selected_preset_idx)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn pick_and_enqueue_files(&mut self, preset: ConversionPreset) {
+        if let Some(files) = rfd::FileDialog::new().pick_files() {
+            if !files.is_empty() {
+                self.donut_category = DonutProfileSelector::dominant_category(&files);
+                self.manager
+                    .enqueue_batch(files, preset, self.settings.clone());
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            if i.modifiers.ctrl && i.key_pressed(Key::O) {
+                let p = self.current_preset();
+                self.pick_and_enqueue_files(p);
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::Space) {
+                self.view = if self.view == ActiveView::Wheel {
+                    ActiveView::Convert
+                } else {
+                    ActiveView::Wheel
+                };
+            }
+            if i.key_pressed(Key::F2) {
+                self.view = ActiveView::Settings;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::L) {
+                self.view = ActiveView::Settings;
+                self.settings_tab = SettingsTab::Diagnostics;
+            }
+            if i.key_pressed(Key::F1) {
+                self.view = ActiveView::Help;
+            }
+            if i.key_pressed(Key::Escape) && self.view != ActiveView::Convert {
+                self.view = ActiveView::Convert;
+            }
+        });
+
+        // Consume Tab cleanly when not typing in a text field so egui never cycles focus across random UI controls
+        if !ctx.wants_keyboard_input() {
+            let tab_pressed = ctx.input_mut(|i| {
+                let normal = i.consume_key(egui::Modifiers::NONE, Key::Tab);
+                let shift = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, .. }));
+                normal || shift
+            });
+            if tab_pressed {
+                if self.view == ActiveView::Wheel || self.view == ActiveView::Convert {
+                    let count = self
+                        .settings
+                        .radial_wheel
+                        .faces_for(self.donut_category)
+                        .len()
+                        .max(1);
+                    self.donut_face_idx = (self.donut_face_idx + 1) % count;
+                }
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.donut_category = DonutProfileSelector::dominant_category(&dropped);
+            if self.view == ActiveView::Wheel {
+                self.pending_wheel_files = dropped;
+            } else {
+                let preset = self.current_preset();
+                self.manager
+                    .enqueue_batch(dropped, preset, self.settings.clone());
+            }
+        }
+    }
+
+    fn poll_ffmpeg_download(&mut self) {
+        if self.is_downloading_ffmpeg {
+            if let Ok(mut slot) = self.ffmpeg_downloading.lock() {
+                if let Some(res) = slot.take() {
+                    self.is_downloading_ffmpeg = false;
+                    match res {
+                        Ok(path) => {
+                            self.manager
+                                .log(format!("FFmpeg downloaded to {}", path.display()));
+                            self.toast_message =
+                                Some((format!("FFmpeg ready: {}", path.display()), false));
+                        }
+                        Err(e) => {
+                            self.manager.log(format!("FFmpeg download error: {e}"));
+                            self.toast_message = Some((e, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_global_drag_events(&mut self, ctx: &egui::Context) {
+        const OVERLAY_SIZE: f32 = 380.0;
+        let ppp = ctx.pixels_per_point().max(0.5);
+
+        for ev in self.drag_watcher.drain_events() {
+            match ev {
+                GlobalDragEvent::CtrlDragStarted { screen_x, screen_y } => {
+                    let x = ((screen_x as f32 / ppp) - OVERLAY_SIZE * 0.5).max(8.0);
+                    let y = ((screen_y as f32 / ppp) - OVERLAY_SIZE * 0.5).max(8.0);
+                    self.floating_overlay = Some(FloatingWheelState {
+                        anchor_pos: egui::pos2(x, y),
+                        category: self.donut_category,
+                        face_idx: 0,
+                        hovered_files: Vec::new(),
+                        last_hovered_slice: None,
+                        released_at: None,
+                    });
+                    self.drag_watcher.set_overlay_open(true);
+                }
+                GlobalDragEvent::TabFlip => {
+                    if let Some(ov) = &mut self.floating_overlay {
+                        let count = self
+                            .settings
+                            .radial_wheel
+                            .faces_for(ov.category)
+                            .len()
+                            .max(1);
+                        ov.face_idx = (ov.face_idx + 1) % count;
+                    }
+                }
+                GlobalDragEvent::EscapeCancel => {
+                    self.floating_overlay = None;
+                    self.drag_watcher.set_overlay_open(false);
+                }
+                GlobalDragEvent::MouseReleased => {
+                    if let Some(ov) = &mut self.floating_overlay {
+                        if ov.released_at.is_none() {
+                            ov.released_at = Some(std::time::Instant::now());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_floating_wheel_overlay(&mut self, ctx: &egui::Context, palette: &ThemePalette) {
+        let Some(anchor) = self.floating_overlay.as_ref().map(|o| o.anchor_pos) else {
+            return;
+        };
+
+        let mut should_close = false;
+        let mut enqueue_req: Option<(Vec<PathBuf>, ConversionPreset)> = None;
+
+        // Auto-close shortly after mouse release if Windows didn't deliver a file drop
+        if let Some(ov) = &self.floating_overlay {
+            if let Some(t) = ov.released_at {
+                if t.elapsed() >= std::time::Duration::from_millis(220) {
+                    should_close = true;
+                }
+            }
+        }
+
+        if !should_close {
+            let (cr, cg, cb) = if self.settings.dark_mode {
+                (30u8, 41u8, 58u8)
+            } else {
+                (240u8, 241u8, 243u8)
+            };
+            let chroma_bg = Color32::from_rgb(cr, cg, cb);
+
+            let vp_id = egui::ViewportId::from_hash_of("allconvert_floating_radial_wheel");
+            let builder = egui::ViewportBuilder::default()
+                .with_title("AllConvert Radial Wheel")
+                .with_inner_size([380.0, 380.0])
+                .with_position(anchor)
+                .with_decorations(false)
+                .with_always_on_top()
+                .with_active(false)
+                .with_taskbar(false)
+                .with_drag_and_drop(true);
+
+            ctx.show_viewport_immediate(vp_id, builder, |v_ctx, _class| {
+                GlobalDragWatcher::apply_layered_colorkey("AllConvert Radial Wheel", cr, cg, cb);
+                v_ctx.style_mut(|s| {
+                    s.visuals.panel_fill = chroma_bg;
+                    s.visuals.window_fill = chroma_bg;
+                    s.visuals.window_stroke = Stroke::NONE;
+                });
+                let v_ppp = v_ctx.pixels_per_point().max(0.5);
+
+                // Inspect hovered files during OS drag to switch category dynamically
+                let hovered_paths: Vec<PathBuf> = v_ctx.input(|i| {
+                    i.raw
+                        .hovered_files
+                        .iter()
+                        .filter_map(|f| f.path.clone())
+                        .collect()
+                });
+                let dropped_paths: Vec<PathBuf> = v_ctx.input(|i| {
+                    i.raw
+                        .dropped_files
+                        .iter()
+                        .filter_map(|f| f.path.clone())
+                        .collect()
+                });
+
+                if let Some(ov) = &mut self.floating_overlay {
+                    if !hovered_paths.is_empty() {
+                        ov.category = DonutProfileSelector::dominant_category(&hovered_paths);
+                        ov.hovered_files = hovered_paths;
+                    }
+                }
+
+                // Compute local pointer directly from global Win32 GetCursorPos (works during OLE drag!)
+                let external_pointer = GlobalDragWatcher::cursor_screen_pos().map(|(sx, sy)| {
+                    let outer_origin = v_ctx
+                        .input(|i| i.viewport().outer_rect.map(|r| r.min))
+                        .unwrap_or(anchor);
+                    egui::pos2(
+                        (sx as f32 / v_ppp) - outer_origin.x,
+                        (sy as f32 / v_ppp) - outer_origin.y,
+                    )
+                });
+
+                if v_ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    should_close = true;
+                }
+
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE.fill(chroma_bg))
+                    .show(v_ctx, |ui| {
+                        if let Some(ov) = &mut self.floating_overlay {
+                            let faces = self.settings.radial_wheel.faces_for(ov.category);
+                            let face_count = faces.len().max(1);
+                            let face = &faces[ov.face_idx % face_count];
+
+                            let center_title = if ov.hovered_files.is_empty() {
+                                ov.category.badge_label().to_string()
+                            } else {
+                                let ext = ov.hovered_files[0]
+                                    .extension()
+                                    .map(|e| e.to_string_lossy().to_uppercase())
+                                    .unwrap_or_else(|| ov.category.badge_label().to_string());
+                                format!("{} {}", ov.hovered_files.len(), ext)
+                            };
+
+                            let out = show_donut_wheel_ex(
+                                ui,
+                                palette,
+                                face,
+                                &center_title,
+                                &face.title,
+                                160.0,
+                                None,
+                                external_pointer,
+                            );
+
+                            if out.wheel_flipped {
+                                ov.face_idx = (ov.face_idx + 1) % face_count;
+                            }
+                            if out.hovered_slice.is_some() {
+                                ov.last_hovered_slice = out.hovered_slice;
+                            }
+
+                            if let Some(clicked) = out.clicked_slice {
+                                if !ov.hovered_files.is_empty() {
+                                    enqueue_req = Some((ov.hovered_files.clone(), clicked.preset));
+                                    should_close = true;
+                                }
+                            }
+                        }
+                    });
+
+                // File dropped onto the floating radial wheel!
+                if !dropped_paths.is_empty() {
+                    if let Some(ov) = &self.floating_overlay {
+                        if let Some(slice) = &ov.last_hovered_slice {
+                            enqueue_req = Some((dropped_paths, slice.preset.clone()));
+                        }
+                    }
+                    should_close = true;
+                }
+
+                v_ctx.request_repaint_after(std::time::Duration::from_millis(25));
+            });
+        }
+
+        if let Some((files, preset)) = enqueue_req {
+            self.donut_category = DonutProfileSelector::dominant_category(&files);
+            self.manager
+                .enqueue_batch(files, preset, self.settings.clone());
+        }
+
+        if should_close {
+            self.floating_overlay = None;
+            self.drag_watcher.set_overlay_open(false);
+        }
+    }
+}
+
+impl eframe::App for AllConvertApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let palette = apply_theme(ctx, self.settings.dark_mode);
+        self.settings
+            .radial_wheel
+            .sync_from_presets(&self.settings.presets);
+        self.handle_shortcuts(ctx);
+        self.handle_dropped_files(ctx);
+        self.poll_ffmpeg_download();
+        self.poll_global_drag_events(ctx);
+        self.render_floating_wheel_overlay(ctx, &palette);
+
+        let jobs = self.manager.snapshot_jobs();
+        let has_active = jobs
+            .iter()
+            .any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+        if has_active || self.is_downloading_ffmpeg {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
+        // Top Navigation Header
+        egui::TopBottomPanel::top("top_header")
+            .frame(
+                Frame::new()
+                    .fill(palette.card_bg)
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .stroke(Stroke::new(1.0_f32, palette.border_light)),
+            )
+            .show(ctx, |ui| {
+                self.render_header(ui, &palette);
+            });
+
+        // Main Content
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(palette.surface_bg)
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| match self.view {
+                ActiveView::Convert => self.render_convert_view(ui, &palette, &jobs),
+                ActiveView::Wheel => self.render_wheel_view(ui, &palette, &jobs),
+                ActiveView::Settings => self.render_settings_view(ui, &palette, &jobs),
+                ActiveView::Help => self.render_help_view(ui, &palette),
+            });
+    }
+}
+
+impl AllConvertApp {
+    fn render_header(&mut self, ui: &mut Ui, palette: &ThemePalette) {
+        let lang = self.lang();
+        ui.horizontal(|ui| {
+            // Navigation tabs
+            for (v, key) in [
+                (ActiveView::Convert, "nav.convert"),
+                (ActiveView::Wheel, "nav.wheel"),
+                (ActiveView::Settings, "nav.settings"),
+                (ActiveView::Help, "nav.help"),
+            ] {
+                let selected = self.view == v;
+                let btn = egui::Button::new(
+                    RichText::new(tr(lang, key))
+                        .size(13.0)
+                        .color(if selected {
+                            Color32::WHITE
+                        } else {
+                            palette.text_secondary
+                        }),
+                )
+                .fill(if selected {
+                    palette.primary
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if selected {
+                    Stroke::NONE
+                } else {
+                    Stroke::new(1.0_f32, palette.border_light)
+                });
+                if ui.add(btn).clicked() {
+                    self.view = v;
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Theme toggle
+                let theme_label = if self.settings.dark_mode {
+                    tr(lang, "btn.light_mode")
+                } else {
+                    tr(lang, "btn.dark_mode")
+                };
+                if ui.button(theme_label).clicked() {
+                    self.settings.dark_mode = !self.settings.dark_mode;
+                    let _ = SettingsStore::save(&self.settings);
+                }
+
+                // Quick Language toggle
+                let lang_label = if lang == Lang::Vi { "VI" } else { "EN" };
+                if ui.button(lang_label).clicked() {
+                    self.settings.language = if lang == Lang::Vi {
+                        "en-US".to_string()
+                    } else {
+                        "vi-VN".to_string()
+                    };
+                    let _ = SettingsStore::save(&self.settings);
+                }
+            });
+        });
+    }
+
+    fn render_convert_view(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        jobs: &[allconvert_core::models::ConversionJob],
+    ) {
+        let lang = self.lang();
+        if self.selected_preset_idx >= self.settings.presets.len() {
+            self.selected_preset_idx = 0;
+        }
+
+        // 1. Quick Convert Action Card
+        Frame::new()
+            .fill(palette.card_bg)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0_f32, palette.border_light))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "label.target_preset"))
+                            .size(13.0)
+                            .strong()
+                            .color(palette.text_secondary),
+                    );
+
+                    let current_name = self.settings.presets[self.selected_preset_idx]
+                        .full_name
+                        .clone();
+                    let current_out = self.settings.presets[self.selected_preset_idx]
+                        .output_type
+                        .display_name();
+
+                    ComboBox::from_id_salt("main_preset_combo")
+                        .width(290.0)
+                        .selected_text(format!("[{current_out}]  {current_name}"))
+                        .show_ui(ui, |ui| {
+                            for (idx, p) in self.settings.presets.iter().enumerate() {
+                                let label =
+                                    format!("[{}]  {}", p.output_type.display_name(), p.full_name);
+                                if ui
+                                    .selectable_label(self.selected_preset_idx == idx, label)
+                                    .clicked()
+                                {
+                                    self.selected_preset_idx = idx;
+                                }
+                            }
+                        });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Single Primary CTA on Convert screen
+                        let primary_btn = egui::Button::new(
+                            RichText::new(tr(lang, "btn.add_files"))
+                                .size(13.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(palette.primary)
+                        .stroke(Stroke::NONE)
+                        .min_size(Vec2::new(124.0, 34.0));
+
+                        if ui.add(primary_btn).clicked() {
+                            let preset = self.current_preset();
+                            self.pick_and_enqueue_files(preset);
+                        }
+
+                        let has_active = jobs
+                            .iter()
+                            .any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
+                        if has_active {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new(tr(lang, "btn.cancel_all")).color(palette.danger),
+                            )
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger));
+                            if ui.add(cancel_btn).clicked() {
+                                self.manager.cancel_all();
+                            }
+                        }
+                    });
+                });
+            });
+
+        ui.add_space(10.0);
+
+        // 2. Inline PDF Resize & Compress Amber Toolbar (only when PDF target is selected)
+        if self.settings.presets[self.selected_preset_idx].output_type == OutputType::Pdf {
+            Frame::new()
+                .fill(palette.accent_banner_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.accent_banner_border))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    let preset = &mut self.settings.presets[self.selected_preset_idx];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(tr(lang, "label.pdf_bar_title"))
+                                .strong()
+                                .color(palette.accent_banner_fg),
+                        );
+                        ui.separator();
+
+                        ui.label(tr(lang, "label.page_size"));
+                        ComboBox::from_id_salt("inline_pdf_size")
+                            .width(155.0)
+                            .selected_text(tr_pdf_size(lang, preset.pdf_page_size_mode))
+                            .show_ui(ui, |ui| {
+                                for &m in PdfPageSizeMode::ALL {
+                                    ui.selectable_value(
+                                        &mut preset.pdf_page_size_mode,
+                                        m,
+                                        tr_pdf_size(lang, m),
+                                    );
+                                }
+                            });
+
+                        ui.label(tr(lang, "label.orientation"));
+                        ComboBox::from_id_salt("inline_pdf_ori")
+                            .width(120.0)
+                            .selected_text(tr_pdf_orientation(lang, preset.pdf_orientation))
+                            .show_ui(ui, |ui| {
+                                for &o in PdfPageOrientation::ALL {
+                                    ui.selectable_value(
+                                        &mut preset.pdf_orientation,
+                                        o,
+                                        tr_pdf_orientation(lang, o),
+                                    );
+                                }
+                            });
+
+                        if preset.pdf_page_size_mode == PdfPageSizeMode::ScalePercent {
+                            ui.label(tr(lang, "label.scale_pct"));
+                            ui.add(
+                                egui::DragValue::new(&mut preset.pdf_scale_percent)
+                                    .range(10.0..=300.0)
+                                    .speed(1.0)
+                                    .suffix("%"),
+                            );
+                        } else if preset.pdf_page_size_mode == PdfPageSizeMode::CustomMm {
+                            ui.label(tr(lang, "label.width_mm"));
+                            ui.add(
+                                egui::DragValue::new(&mut preset.pdf_custom_width_mm)
+                                    .range(30.0..=1200.0)
+                                    .speed(1.0),
+                            );
+                            ui.label(tr(lang, "label.height_mm"));
+                            ui.add(
+                                egui::DragValue::new(&mut preset.pdf_custom_height_mm)
+                                    .range(30.0..=1200.0)
+                                    .speed(1.0),
+                            );
+                        }
+
+                        ui.checkbox(
+                            &mut preset.pdf_compress_images,
+                            tr(lang, "label.compress_images"),
+                        );
+                        if preset.pdf_compress_images {
+                            ui.label(tr(lang, "label.quality"));
+                            ui.add(
+                                egui::Slider::new(&mut preset.pdf_image_quality, 30..=95)
+                                    .show_value(true),
+                            );
+                        }
+                    });
+                });
+            ui.add_space(10.0);
+        }
+
+        // 3. Split Body: Left = Embedded Radial Donut Wheel, Right = Conversion Queue
+        ui.columns(2, |cols| {
+            // Left: Embedded Interactive Donut Wheel Card
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[0], |ui| {
+                    ui.horizontal(|ui| {
+                        for (cat, label) in [
+                            (FileCategory::Image, "IMG"),
+                            (FileCategory::Document, "PDF"),
+                            (FileCategory::Video, "VID"),
+                            (FileCategory::Audio, "AUD"),
+                        ] {
+                            let active = self.donut_category == cat;
+                            let btn = egui::Button::new(
+                                RichText::new(label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if active {
+                                        Color32::WHITE
+                                    } else {
+                                        palette.text_secondary
+                                    }),
+                            )
+                            .fill(if active {
+                                palette.category_badge(cat)
+                            } else {
+                                palette.subtle_bg
+                            })
+                            .stroke(Stroke::NONE);
+                            if ui.add(btn).clicked() {
+                                self.donut_category = cat;
+                                self.donut_face_idx = 0;
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let face_count = self
+                                .settings
+                                .radial_wheel
+                                .faces_for(self.donut_category)
+                                .len()
+                                .max(1);
+                            let cur_f = self.donut_face_idx % face_count;
+                            if ui
+                                .small_button(format!("Face {}/{}", cur_f + 1, face_count))
+                                .clicked()
+                            {
+                                self.donut_face_idx = (cur_f + 1) % face_count;
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    let faces = self
+                        .settings
+                        .radial_wheel
+                        .faces_for(self.donut_category)
+                        .to_vec();
+                    let face_count = faces.len().max(1);
+                    let face = &faces[self.donut_face_idx % face_count];
+
+                    let avg_progress = if jobs.is_empty() {
+                        None
+                    } else {
+                        let sum: f32 = jobs.iter().map(|j| j.progress).sum();
+                        Some(sum / jobs.len() as f32)
+                    };
+
+                    ui.vertical_centered(|ui| {
+                        let out = show_donut_wheel_ex(
+                            ui,
+                            palette,
+                            face,
+                            self.donut_category.badge_label(),
+                            &face.title,
+                            132.0,
+                            avg_progress,
+                            None,
+                        );
+                        if out.wheel_flipped {
+                            self.donut_face_idx = (self.donut_face_idx + 1) % face_count;
+                        }
+                        if let Some(slice) = out.clicked_slice {
+                            self.pick_and_enqueue_files(slice.preset);
+                        }
+                        ui.label(
+                            RichText::new(tr(lang, "label.drop_hint"))
+                                .size(12.0)
+                                .color(palette.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(tr(lang, "donut.flip_hint"))
+                                .size(11.0)
+                                .color(palette.text_muted),
+                        );
+                    });
+                });
+
+            // Right: Conversion Queue Card
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[1], |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({})",
+                                tr(lang, "label.queue_title"),
+                                jobs.len()
+                            ))
+                            .size(14.5)
+                            .strong()
+                            .color(palette.text_primary),
+                        );
+
+                        // Keep selection set in sync with existing non-running jobs
+                        let valid_ids: HashSet<&str> = jobs
+                            .iter()
+                            .filter(|j| j.status != JobStatus::Running)
+                            .map(|j| j.id.as_str())
+                            .collect();
+                        self.selected_job_ids
+                            .retain(|id| valid_ids.contains(id.as_str()));
+
+                        let selectable_count = valid_ids.len();
+                        let selected_count = self.selected_job_ids.len();
+
+                        if selectable_count > 0 {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if selected_count > 0 {
+                                    let del_btn = egui::Button::new(
+                                        RichText::new(format!(
+                                            "{} ({})",
+                                            tr(lang, "btn.delete_selected"),
+                                            selected_count
+                                        ))
+                                        .size(12.0)
+                                        .color(palette.danger),
+                                    )
+                                    .fill(palette.danger_soft)
+                                    .stroke(Stroke::new(1.0_f32, palette.danger));
+                                    if ui.add(del_btn).clicked()
+                                        || ui.input(|i| i.key_pressed(Key::Delete))
+                                    {
+                                        self.manager.remove_jobs(&self.selected_job_ids);
+                                        self.selected_job_ids.clear();
+                                    }
+                                }
+
+                                let all_selected =
+                                    selected_count == selectable_count && selectable_count > 0;
+                                let sel_label = if all_selected {
+                                    tr(lang, "btn.deselect_all")
+                                } else {
+                                    tr(lang, "btn.select_all")
+                                };
+                                if ui.small_button(sel_label).clicked() {
+                                    if all_selected {
+                                        self.selected_job_ids.clear();
+                                    } else {
+                                        self.selected_job_ids = jobs
+                                            .iter()
+                                            .filter(|j| j.status != JobStatus::Running)
+                                            .map(|j| j.id.clone())
+                                            .collect();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    ui.separator();
+
+                    if jobs.is_empty() {
+                        ui.add_space(48.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(tr(lang, "label.queue_empty"))
+                                    .size(13.0)
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(tr(lang, "label.drop_subhint"))
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                            );
+                        });
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("queue_list_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(330.0)
+                            .show(ui, |ui| {
+                            for job in jobs.iter().rev() {
+                                self.render_job_row(ui, palette, job);
+                                ui.add_space(6.0);
+                            }
+                        });
+                    }
+                });
+        });
+    }
+
+    fn render_job_row(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        job: &allconvert_core::models::ConversionJob,
+    ) {
+        let lang = self.lang();
+        let can_select = job.status != JobStatus::Running;
+        let mut is_selected = self.selected_job_ids.contains(&job.id);
+        let row_stroke = if is_selected {
+            Stroke::new(1.5_f32, palette.primary)
+        } else {
+            Stroke::new(1.0_f32, palette.border_light)
+        };
+        let row_bg = if is_selected {
+            palette.primary_soft
+        } else {
+            palette.subtle_bg
+        };
+
+        Frame::new()
+            .fill(row_bg)
+            .corner_radius(CornerRadius::same(8))
+            .stroke(row_stroke)
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(can_select, |ui| {
+                        if ui.checkbox(&mut is_selected, "").changed() {
+                            if is_selected {
+                                self.selected_job_ids.insert(job.id.clone());
+                            } else {
+                                self.selected_job_ids.remove(&job.id);
+                            }
+                        }
+                    });
+
+                    // Format category badge
+                    let cat_color = palette.category_badge(job.preset.output_type.category());
+                    Frame::new()
+                        .fill(cat_color)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(job.preset.output_type.display_name())
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+
+                    ui.vertical(|ui| {
+                        let fname = job
+                            .input_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(fname)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            );
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (st_key, st_fg, st_bg) = match job.status {
+                                    JobStatus::Queued => {
+                                        ("status.queued", palette.text_muted, palette.card_bg)
+                                    }
+                                    JobStatus::Running => {
+                                        ("status.running", palette.primary, palette.primary_soft)
+                                    }
+                                    JobStatus::Completed => {
+                                        ("status.completed", palette.success, palette.success_soft)
+                                    }
+                                    JobStatus::Failed => {
+                                        ("status.failed", palette.danger, palette.danger_soft)
+                                    }
+                                    JobStatus::Canceled => {
+                                        ("status.canceled", palette.warning, palette.warning_soft)
+                                    }
+                                };
+                                Frame::new()
+                                    .fill(st_bg)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(tr(lang, st_key))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(st_fg),
+                                        );
+                                    });
+                            });
+                        });
+
+                        let bar_color = match job.status {
+                            JobStatus::Failed => palette.danger,
+                            JobStatus::Completed => palette.success,
+                            _ => palette.primary,
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(job.progress)
+                                .desired_height(6.0)
+                                .fill(bar_color),
+                        );
+
+                        ui.horizontal(|ui| {
+                            let meta = if job.status == JobStatus::Completed {
+                                format!(
+                                    "{} • {} -> {} ({} ms)",
+                                    job.preset.short_name(),
+                                    format_bytes(job.input_bytes),
+                                    format_bytes(job.output_bytes),
+                                    job.elapsed_ms
+                                )
+                            } else {
+                                format!(
+                                    "{} • {}",
+                                    job.preset.short_name(),
+                                    format_bytes(job.input_bytes)
+                                )
+                            };
+                            ui.label(RichText::new(meta).size(11.5).color(palette.text_muted));
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if can_select {
+                                    let rm_btn = egui::Button::new(
+                                        RichText::new(tr(lang, "btn.remove_item"))
+                                            .size(11.0)
+                                            .color(palette.danger),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0_f32, palette.border_light));
+                                    if ui.add(rm_btn).clicked() {
+                                        self.selected_job_ids.remove(&job.id);
+                                        self.manager.remove_job(&job.id);
+                                    }
+                                }
+                                if job.status == JobStatus::Completed {
+                                    if ui.small_button(tr(lang, "btn.open_folder")).clicked() {
+                                        WindowsIntegration::open_folder_and_select(
+                                            &job.output_path,
+                                        );
+                                    }
+                                } else if matches!(
+                                    job.status,
+                                    JobStatus::Failed | JobStatus::Canceled
+                                ) && ui.small_button(tr(lang, "btn.retry")).clicked()
+                                {
+                                    self.manager.retry_job(&job.id, self.settings.clone());
+                                }
+                            });
+                        });
+
+                        if let Some(err) = &job.error_message {
+                            ui.label(RichText::new(err).size(11.5).color(palette.danger));
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_wheel_view(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        jobs: &[allconvert_core::models::ConversionJob],
+    ) {
+        let lang = self.lang();
+
+        let faces = self
+            .settings
+            .radial_wheel
+            .faces_for(self.donut_category)
+            .to_vec();
+        let face_count = faces.len().max(1);
+        let face = &faces[self.donut_face_idx % face_count];
+
+        let center_title = if self.pending_wheel_files.is_empty() {
+            self.donut_category.badge_label().to_string()
+        } else {
+            format!(
+                "{} {}",
+                self.pending_wheel_files.len(),
+                self.donut_category.badge_label()
+            )
+        };
+
+        let avg_progress = if jobs.is_empty() {
+            None
+        } else {
+            Some(jobs.iter().map(|j| j.progress).sum::<f32>() / jobs.len() as f32)
+        };
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                for (cat, label) in [
+                    (FileCategory::Image, "IMG"),
+                    (FileCategory::Document, "PDF"),
+                    (FileCategory::Video, "VID"),
+                    (FileCategory::Audio, "AUD"),
+                ] {
+                    if ui
+                        .selectable_label(self.donut_category == cat, label)
+                        .clicked()
+                    {
+                        self.donut_category = cat;
+                        self.donut_face_idx = 0;
+                    }
+                }
+            });
+
+            let out = show_donut_wheel_ex(
+                ui,
+                palette,
+                face,
+                &center_title,
+                &face.title,
+                172.0,
+                avg_progress,
+                None,
+            );
+            if out.wheel_flipped {
+                self.donut_face_idx = (self.donut_face_idx + 1) % face_count;
+            }
+
+            if let Some(slice) = out.clicked_slice {
+                if !self.pending_wheel_files.is_empty() {
+                    let files = std::mem::take(&mut self.pending_wheel_files);
+                    self.manager
+                        .enqueue_batch(files, slice.preset, self.settings.clone());
+                    self.view = ActiveView::Convert;
+                } else {
+                    self.pick_and_enqueue_files(slice.preset);
+                    self.view = ActiveView::Convert;
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr(lang, "donut.esc_hint"))
+                    .size(12.5)
+                    .color(palette.text_secondary),
+            );
+            ui.label(
+                RichText::new(tr(lang, "donut.flip_hint"))
+                    .size(11.5)
+                    .color(palette.text_muted),
+            );
+        });
+    }
+
+    fn render_settings_view(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        jobs: &[allconvert_core::models::ConversionJob],
+    ) {
+        let lang = self.lang();
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(
+                    self.settings_tab == SettingsTab::General,
+                    tr(lang, "settings.tab_general"),
+                )
+                .clicked()
+            {
+                self.settings_tab = SettingsTab::General;
+            }
+            if ui
+                .selectable_label(
+                    self.settings_tab == SettingsTab::Presets,
+                    tr(lang, "settings.tab_presets"),
+                )
+                .clicked()
+            {
+                self.settings_tab = SettingsTab::Presets;
+            }
+            if ui
+                .selectable_label(
+                    self.settings_tab == SettingsTab::RadialWheel,
+                    tr(lang, "settings.tab_wheel"),
+                )
+                .clicked()
+            {
+                self.settings_tab = SettingsTab::RadialWheel;
+            }
+            if ui
+                .selectable_label(
+                    self.settings_tab == SettingsTab::Diagnostics,
+                    tr(lang, "nav.diagnostics"),
+                )
+                .clicked()
+            {
+                self.settings_tab = SettingsTab::Diagnostics;
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Single Primary CTA on Settings view
+                let save_btn = egui::Button::new(
+                    RichText::new(tr(lang, "btn.save"))
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(palette.primary)
+                .stroke(Stroke::NONE);
+                if ui.add(save_btn).clicked() {
+                    let _ = WindowsIntegration::set_start_with_windows(
+                        self.settings.start_with_windows,
+                    );
+                    match SettingsStore::save(&self.settings) {
+                        Ok(()) => {
+                            self.toast_message = Some((tr(lang, "msg.saved").to_string(), false));
+                        }
+                        Err(e) => {
+                            self.toast_message = Some((e, true));
+                        }
+                    }
+                }
+            });
+        });
+
+        ui.separator();
+
+        if let Some((msg, is_err)) = &self.toast_message {
+            let (fg, bg) = if *is_err {
+                (palette.danger, palette.danger_soft)
+            } else {
+                (palette.success, palette.success_soft)
+            };
+            Frame::new()
+                .fill(bg)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(msg).color(fg).size(12.5));
+                });
+            ui.add_space(6.0);
+        }
+
+        match self.settings_tab {
+            SettingsTab::General => self.render_settings_general(ui, palette, jobs),
+            SettingsTab::Presets => self.render_settings_presets(ui, palette),
+            SettingsTab::RadialWheel => self.render_settings_radial_wheel(ui, palette),
+            SettingsTab::Diagnostics => self.render_diagnostics_view(ui, palette),
+        }
+    }
+
+    fn render_settings_general(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        jobs: &[allconvert_core::models::ConversionJob],
+    ) {
+        let lang = self.lang();
+        ScrollArea::vertical().show(ui, |ui| {
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    egui::Grid::new("general_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 12.0])
+                        .show(ui, |ui| {
+                            ui.label(tr(lang, "settings.language"));
+                            ComboBox::from_id_salt("lang_combo")
+                                .selected_text(if self.settings.language == "en-US" {
+                                    "English (en-US)"
+                                } else {
+                                    "Tiếng Việt (vi-VN)"
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.settings.language,
+                                        "vi-VN".to_string(),
+                                        "Tiếng Việt (vi-VN)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.settings.language,
+                                        "en-US".to_string(),
+                                        "English (en-US)",
+                                    );
+                                });
+                            ui.end_row();
+
+                            ui.label(tr(lang, "settings.theme"));
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut self.settings.dark_mode,
+                                    false,
+                                    tr(lang, "btn.light_mode"),
+                                );
+                                ui.selectable_value(
+                                    &mut self.settings.dark_mode,
+                                    true,
+                                    tr(lang, "btn.dark_mode"),
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label(tr(lang, "settings.max_jobs"));
+                            ui.add(egui::Slider::new(
+                                &mut self.settings.max_parallel_jobs,
+                                1..=16,
+                            ));
+                            ui.end_row();
+
+                            ui.label(tr(lang, "settings.hw_accel"));
+                            ComboBox::from_id_salt("hw_combo")
+                                .selected_text(tr_hw_accel(
+                                    lang,
+                                    self.settings.hardware_acceleration,
+                                ))
+                                .show_ui(ui, |ui| {
+                                    for &hw in HardwareAccelerationMode::ALL {
+                                        ui.selectable_value(
+                                            &mut self.settings.hardware_acceleration,
+                                            hw,
+                                            tr_hw_accel(lang, hw),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label(tr(lang, "settings.post_action"));
+                            ComboBox::from_id_salt("post_action_combo")
+                                .selected_text(tr_post_action(
+                                    lang,
+                                    self.settings.default_post_action,
+                                ))
+                                .show_ui(ui, |ui| {
+                                    for &act in InputPostConversionAction::ALL {
+                                        ui.selectable_value(
+                                            &mut self.settings.default_post_action,
+                                            act,
+                                            tr_post_action(lang, act),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(10.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.start_with_windows,
+                            tr(lang, "settings.start_windows"),
+                        )
+                        .changed()
+                    {
+                        let _ = WindowsIntegration::set_start_with_windows(
+                            self.settings.start_with_windows,
+                        );
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.settings.enable_ctrl_drag_wheel,
+                            tr(lang, "settings.ctrl_drag"),
+                        )
+                        .changed()
+                    {
+                        self.drag_watcher
+                            .set_enabled(self.settings.enable_ctrl_drag_wheel);
+                    }
+                });
+
+            ui.add_space(12.0);
+
+            // Windows Integration & External Tools Card
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "settings.windows_integration"))
+                            .strong()
+                            .size(14.5),
+                    );
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        let ctx_installed = WindowsIntegration::is_context_menu_installed();
+                        if ui.button(tr(lang, "btn.install_ctx")).clicked() {
+                            match WindowsIntegration::install_context_menu(&self.settings.presets) {
+                                Ok(()) => {
+                                    self.toast_message =
+                                        Some((tr(lang, "msg.ctx_installed").to_string(), false));
+                                }
+                                Err(e) => self.toast_message = Some((e, true)),
+                            }
+                        }
+                        if ctx_installed && ui.button(tr(lang, "btn.uninstall_ctx")).clicked() {
+                            let _ = WindowsIntegration::uninstall_context_menu();
+                            self.toast_message =
+                                Some((tr(lang, "msg.ctx_uninstalled").to_string(), false));
+                        }
+                    });
+
+                    ui.add_space(10.0);
+
+                    let ffmpeg_path = FfmpegEngine::find_ffmpeg(&self.settings.custom_ffmpeg_path);
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "settings.ffmpeg_status"));
+                        match ffmpeg_path {
+                            Some(p) => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({})",
+                                        tr(lang, "msg.ffmpeg_ready"),
+                                        p.display()
+                                    ))
+                                    .color(palette.success),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(tr(lang, "msg.ffmpeg_missing"))
+                                        .color(palette.warning),
+                                );
+                                if !self.is_downloading_ffmpeg
+                                    && ui.button(tr(lang, "btn.download_ffmpeg")).clicked()
+                                {
+                                    self.is_downloading_ffmpeg = true;
+                                    let slot = self.ffmpeg_downloading.clone();
+                                    std::thread::spawn(move || {
+                                        let res = FfmpegEngine::download_ffmpeg_to_tools();
+                                        if let Ok(mut s) = slot.lock() {
+                                            *s = Some(res);
+                                        }
+                                    });
+                                } else if self.is_downloading_ffmpeg {
+                                    ui.spinner();
+                                }
+                            }
+                        }
+                    });
+
+                    let pdfium_path = PdfEngine::find_pdfium_dll();
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "settings.pdfium_status"));
+                        match pdfium_path {
+                            Some(p) => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({})",
+                                        tr(lang, "msg.pdfium_ready"),
+                                        p.display()
+                                    ))
+                                    .color(palette.success),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(tr(lang, "msg.pdfium_missing"))
+                                        .color(palette.warning),
+                                );
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    self.render_engine_status(ui, palette, jobs);
+                });
+        });
+    }
+
+    fn render_settings_presets(&mut self, ui: &mut Ui, palette: &ThemePalette) {
+        let lang = self.lang();
+        if self.editing_preset_idx >= self.settings.presets.len() {
+            self.editing_preset_idx = 0;
+        }
+
+        ui.columns(2, |cols| {
+            // Left: Preset List + Toolbar
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[0], |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr(lang, "btn.new_preset")).clicked() {
+                            self.settings.presets.push(ConversionPreset::default());
+                            self.editing_preset_idx = self.settings.presets.len() - 1;
+                        }
+                        if ui.button(tr(lang, "btn.duplicate")).clicked() {
+                            let mut dup = self.settings.presets[self.editing_preset_idx].clone();
+                            dup.id = uuid::Uuid::new_v4().to_string();
+                            dup.full_name.push_str(" (Copy)");
+                            dup.is_starred = false;
+                            self.settings.presets.push(dup);
+                            self.editing_preset_idx = self.settings.presets.len() - 1;
+                        }
+                        let current_starred =
+                            self.settings.presets[self.editing_preset_idx].is_starred;
+                        let star_label = if current_starred {
+                            tr(lang, "btn.unstar")
+                        } else {
+                            tr(lang, "btn.star")
+                        };
+                        if ui.button(star_label).clicked() {
+                            self.settings.presets[self.editing_preset_idx].is_starred =
+                                !current_starred;
+                            let _ = SettingsStore::save(&self.settings);
+                        }
+                        if self.settings.presets.len() > 1 {
+                            let del_resp = ui
+                                .add_enabled(
+                                    !current_starred,
+                                    egui::Button::new(tr(lang, "btn.delete")),
+                                )
+                                .on_disabled_hover_text(tr(lang, "msg.preset_starred_locked"));
+                            if del_resp.clicked() && !current_starred {
+                                self.settings.presets.remove(self.editing_preset_idx);
+                                self.editing_preset_idx = self
+                                    .editing_preset_idx
+                                    .min(self.settings.presets.len() - 1);
+                            }
+                        }
+                        if ui.button(tr(lang, "btn.export")).clicked() {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .add_filter("JSON", &["json"])
+                                .set_file_name("allconvert_presets.json")
+                                .save_file()
+                            {
+                                let _ = SettingsStore::export_presets(&self.settings.presets, &dest);
+                            }
+                        }
+                        if ui.button(tr(lang, "btn.import")).clicked() {
+                            if let Some(src) = rfd::FileDialog::new()
+                                .add_filter("JSON", &["json"])
+                                .pick_file()
+                            {
+                                if let Ok(imported) = SettingsStore::import_presets(&src) {
+                                    self.settings.presets.extend(imported);
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
+
+                    ScrollArea::vertical()
+                        .id_salt("preset_list_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(380.0)
+                        .show(ui, |ui| {
+                            let mut toggle_star_idx: Option<usize> = None;
+                            for (idx, p) in self.settings.presets.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let (star_rect, star_resp) = ui.allocate_exact_size(
+                                        Vec2::splat(20.0),
+                                        egui::Sense::click(),
+                                    );
+                                    paint_star_icon(
+                                        ui.painter(),
+                                        star_rect.center(),
+                                        7.5,
+                                        p.is_starred,
+                                        Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                                        palette.text_muted,
+                                    );
+                                    if star_resp
+                                        .on_hover_text(if p.is_starred {
+                                            tr(lang, "btn.unstar")
+                                        } else {
+                                            tr(lang, "btn.star")
+                                        })
+                                        .clicked()
+                                    {
+                                        toggle_star_idx = Some(idx);
+                                    }
+
+                                    let label = format!(
+                                        "[{}]  {}",
+                                        p.output_type.display_name(),
+                                        p.full_name
+                                    );
+                                    if ui
+                                        .selectable_label(self.editing_preset_idx == idx, label)
+                                        .clicked()
+                                    {
+                                        self.editing_preset_idx = idx;
+                                    }
+                                });
+                            }
+                            if let Some(idx) = toggle_star_idx {
+                                self.settings.presets[idx].is_starred =
+                                    !self.settings.presets[idx].is_starred;
+                                let _ = SettingsStore::save(&self.settings);
+                            }
+                        });
+                });
+
+            // Right: Selected Preset Editor
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[1], |ui| {
+                    let preset = &mut self.settings.presets[self.editing_preset_idx];
+                    if self.last_edited_preset_id != preset.id {
+                        self.last_edited_preset_id = preset.id.clone();
+                        self.input_exts_buffer = preset.input_types.join(", ");
+                    }
+
+                    ScrollArea::vertical()
+                        .id_salt("preset_editor_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                        ui.label(tr(lang, "settings.preset_name"));
+                        ui.text_edit_singleline(&mut preset.full_name);
+
+                        ui.add_space(6.0);
+                        ui.label(tr(lang, "settings.output_format"));
+                        ComboBox::from_id_salt("edit_out_fmt")
+                            .selected_text(preset.output_type.display_name())
+                            .show_ui(ui, |ui| {
+                                for &ot in OutputType::ALL {
+                                    ui.selectable_value(
+                                        &mut preset.output_type,
+                                        ot,
+                                        ot.display_name(),
+                                    );
+                                }
+                            });
+
+                        ui.add_space(6.0);
+                        ui.label(tr(lang, "settings.input_exts"));
+                        if ui.text_edit_singleline(&mut self.input_exts_buffer).changed() {
+                            preset.input_types = self
+                                .input_exts_buffer
+                                .split(',')
+                                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(tr(lang, "settings.template"));
+                        ui.text_edit_singleline(&mut preset.output_file_name_template);
+                        let preview = OutputPathTemplateEngine::resolve(
+                            &preset.output_file_name_template,
+                            Path::new(r"C:\Users\Demo\Docs\sample.jpg"),
+                            preset.output_type.extension(),
+                            1,
+                            3,
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                tr(lang, "settings.template_preview"),
+                                preview.display()
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(palette.text_muted),
+                        );
+
+                        ui.add_space(8.0);
+                        ui.separator();
+
+                        match preset.output_type.category() {
+                            FileCategory::Image => {
+                                ui.label(tr(lang, "label.quality"));
+                                ui.add(egui::Slider::new(&mut preset.quality, 10..=100));
+                                ui.label(tr(lang, "settings.image_scale"));
+                                ui.add(egui::Slider::new(&mut preset.scale_percent, 10.0..=300.0));
+                                ui.label(tr(lang, "settings.rotation"));
+                                ui.horizontal(|ui| {
+                                    for deg in [0, 90, 180, 270] {
+                                        ui.selectable_value(
+                                            &mut preset.rotation_degrees,
+                                            deg,
+                                            format!("{deg}°"),
+                                        );
+                                    }
+                                });
+                            }
+                            FileCategory::Document => {
+                                ui.label(tr(lang, "label.page_size"));
+                                ComboBox::from_id_salt("edit_pdf_size")
+                                    .selected_text(tr_pdf_size(lang, preset.pdf_page_size_mode))
+                                    .show_ui(ui, |ui| {
+                                        for &m in PdfPageSizeMode::ALL {
+                                            ui.selectable_value(
+                                                &mut preset.pdf_page_size_mode,
+                                                m,
+                                                tr_pdf_size(lang, m),
+                                            );
+                                        }
+                                    });
+                                ui.label(tr(lang, "label.fit_mode"));
+                                ComboBox::from_id_salt("edit_pdf_fit")
+                                    .selected_text(tr_pdf_fit(lang, preset.pdf_fit_mode))
+                                    .show_ui(ui, |ui| {
+                                        for &f in PdfFitMode::ALL {
+                                            ui.selectable_value(
+                                                &mut preset.pdf_fit_mode,
+                                                f,
+                                                tr_pdf_fit(lang, f),
+                                            );
+                                        }
+                                    });
+                                ui.checkbox(
+                                    &mut preset.pdf_compress_images,
+                                    tr(lang, "label.compress_images"),
+                                );
+                                ui.label(tr(lang, "label.quality"));
+                                ui.add(egui::Slider::new(&mut preset.pdf_image_quality, 30..=95));
+                            }
+                            FileCategory::Audio => {
+                                ui.label(tr(lang, "settings.audio_bitrate"));
+                                ui.add(egui::Slider::new(
+                                    &mut preset.audio_bitrate_kbps,
+                                    64..=320,
+                                ));
+                                ui.label(tr(lang, "settings.audio_speed"));
+                                ui.add(egui::Slider::new(&mut preset.audio_speed, 0.5..=2.0));
+                            }
+                            FileCategory::Video => {
+                                ui.label(tr(lang, "settings.video_crf"));
+                                ui.add(egui::Slider::new(&mut preset.video_crf, 14..=36));
+                                ui.label(tr(lang, "settings.image_scale"));
+                                ui.add(egui::Slider::new(&mut preset.scale_percent, 25.0..=200.0));
+                                ui.label(tr(lang, "settings.custom_ffmpeg"));
+                                ui.text_edit_singleline(&mut preset.custom_ffmpeg_args);
+                            }
+                        }
+                    });
+                });
+        });
+    }
+
+    fn render_settings_radial_wheel(&mut self, ui: &mut Ui, palette: &ThemePalette) {
+        let lang = self.lang();
+
+        // Top controls: Category & Face management
+        Frame::new()
+            .fill(palette.card_bg)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0_f32, palette.border_light))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "wheel.category"))
+                            .strong()
+                            .color(palette.text_secondary),
+                    );
+                    for (cat, label) in [
+                        (FileCategory::Image, "IMG"),
+                        (FileCategory::Document, "PDF"),
+                        (FileCategory::Video, "VID"),
+                        (FileCategory::Audio, "AUD"),
+                    ] {
+                        let active = self.wheel_edit_cat == cat;
+                        let btn = egui::Button::new(
+                            RichText::new(label)
+                                .size(12.0)
+                                .strong()
+                                .color(if active {
+                                    Color32::WHITE
+                                } else {
+                                    palette.text_secondary
+                                }),
+                        )
+                        .fill(if active {
+                            palette.category_badge(cat)
+                        } else {
+                            palette.subtle_bg
+                        })
+                        .stroke(Stroke::NONE);
+                        if ui.add(btn).clicked() {
+                            self.wheel_edit_cat = cat;
+                            self.wheel_edit_face = 0;
+                            self.wheel_edit_slice = 0;
+                        }
+                    }
+
+                    ui.separator();
+                    ui.label(
+                        RichText::new(tr(lang, "wheel.faces"))
+                            .strong()
+                            .color(palette.text_secondary),
+                    );
+
+                    let faces_len = self
+                        .settings
+                        .radial_wheel
+                        .faces_for(self.wheel_edit_cat)
+                        .len();
+                    if faces_len == 0 {
+                        self.settings
+                            .radial_wheel
+                            .faces_for_mut(self.wheel_edit_cat)
+                            .push(DonutFace::default());
+                    }
+                    let faces_len = self
+                        .settings
+                        .radial_wheel
+                        .faces_for(self.wheel_edit_cat)
+                        .len();
+                    if self.wheel_edit_face >= faces_len {
+                        self.wheel_edit_face = faces_len - 1;
+                    }
+
+                    for idx in 0..faces_len {
+                        if ui
+                            .selectable_label(self.wheel_edit_face == idx, format!("Face {}", idx + 1))
+                            .clicked()
+                        {
+                            self.wheel_edit_face = idx;
+                            self.wheel_edit_slice = 0;
+                        }
+                    }
+
+                    if faces_len < 6 && ui.button(tr(lang, "wheel.add_face")).clicked() {
+                        let new_num = faces_len + 1;
+                        let mut nf = DonutFace::default();
+                        nf.title = format!("Face {new_num}");
+                        self.settings
+                            .radial_wheel
+                            .faces_for_mut(self.wheel_edit_cat)
+                            .push(nf);
+                        self.wheel_edit_face = faces_len;
+                        self.wheel_edit_slice = 0;
+                    }
+
+                    if faces_len > 1 && ui.button(tr(lang, "wheel.delete_face")).clicked() {
+                        self.settings
+                            .radial_wheel
+                            .faces_for_mut(self.wheel_edit_cat)
+                            .remove(self.wheel_edit_face);
+                        self.wheel_edit_face = self.wheel_edit_face.saturating_sub(1);
+                        self.wheel_edit_slice = 0;
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(tr(lang, "wheel.reset_category")).clicked() {
+                            self.settings.radial_wheel.reset_category(self.wheel_edit_cat);
+                            self.wheel_edit_face = 0;
+                            self.wheel_edit_slice = 0;
+                        }
+                    });
+                });
+            });
+
+        ui.add_space(10.0);
+
+        let presets_snapshot = self.settings.presets.clone();
+        let cat = self.wheel_edit_cat;
+        let face_idx = self.wheel_edit_face;
+        let mut edited_linked_slice: Option<DonutSlice> = None;
+
+        ui.columns(2, |cols| {
+            // Left column: Face title, Slice list & Slice property editor
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[0], |ui| {
+                    let faces = self.settings.radial_wheel.faces_for_mut(cat);
+                    let face = &mut faces[face_idx];
+
+                    ScrollArea::vertical()
+                        .id_salt("wheel_customizer_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(390.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(tr(lang, "wheel.face_title"));
+                                ui.text_edit_singleline(&mut face.title);
+                            });
+
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({})",
+                                        tr(lang, "wheel.slices"),
+                                        face.slices.len()
+                                    ))
+                                    .strong(),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if face.slices.len() < 12
+                                        && ui.small_button(tr(lang, "wheel.add_slice")).clicked()
+                                    {
+                                        face.slices.push(DonutSlice::default());
+                                        self.wheel_edit_slice = face.slices.len() - 1;
+                                    }
+                                });
+                            });
+                            ui.separator();
+
+                            let mut move_up: Option<usize> = None;
+                            let mut move_down: Option<usize> = None;
+                            let mut remove_idx: Option<usize> = None;
+                            let total_slices = face.slices.len();
+
+                            for (idx, sl) in face.slices.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let text = if sl.subtitle.is_empty() {
+                                        format!("{}. {}  [{}]", idx + 1, sl.label, sl.output_type.display_name())
+                                    } else {
+                                        format!(
+                                            "{}. {} ({})  [{}]",
+                                            idx + 1,
+                                            sl.label,
+                                            sl.subtitle,
+                                            sl.output_type.display_name()
+                                        )
+                                    };
+                                    if ui
+                                        .selectable_label(self.wheel_edit_slice == idx, text)
+                                        .clicked()
+                                    {
+                                        self.wheel_edit_slice = idx;
+                                    }
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if total_slices > 2 && ui.small_button("X").clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                        if idx + 1 < total_slices && ui.small_button("v").clicked() {
+                                            move_down = Some(idx);
+                                        }
+                                        if idx > 0 && ui.small_button("^").clicked() {
+                                            move_up = Some(idx);
+                                        }
+                                    });
+                                });
+                            }
+
+                            if let Some(i) = move_up {
+                                face.slices.swap(i, i - 1);
+                                self.wheel_edit_slice = i - 1;
+                            } else if let Some(i) = move_down {
+                                face.slices.swap(i, i + 1);
+                                self.wheel_edit_slice = i + 1;
+                            } else if let Some(i) = remove_idx {
+                                face.slices.remove(i);
+                                self.wheel_edit_slice =
+                                    self.wheel_edit_slice.min(face.slices.len().saturating_sub(1));
+                            }
+
+                            if self.wheel_edit_slice >= face.slices.len() {
+                                self.wheel_edit_slice = face.slices.len().saturating_sub(1);
+                            }
+
+                            if let Some(sl) = face.slices.get_mut(self.wheel_edit_slice) {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Quick assign from existing Preset
+                                ui.horizontal(|ui| {
+                                    ui.label(tr(lang, "wheel.pick_preset"));
+                                    ComboBox::from_id_salt("wheel_assign_preset")
+                                        .width(200.0)
+                                        .selected_text(sl.preset.short_name())
+                                        .show_ui(ui, |ui| {
+                                            for p in &presets_snapshot {
+                                                let lbl = format!(
+                                                    "[{}] {}",
+                                                    p.output_type.display_name(),
+                                                    p.full_name
+                                                );
+                                                if ui.selectable_label(false, lbl).clicked() {
+                                                    sl.linked_preset_id = Some(p.id.clone());
+                                                    sl.output_type = p.output_type;
+                                                    sl.label =
+                                                        p.output_type.display_name().to_string();
+                                                    sl.subtitle = p.short_name().to_string();
+                                                    sl.preset = p.clone();
+                                                }
+                                            }
+                                        });
+                                    if sl.linked_preset_id.is_some() {
+                                        ui.label(
+                                            RichText::new("Live Sync")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(palette.success),
+                                        );
+                                        if ui.small_button("Unlink").clicked() {
+                                            sl.linked_preset_id = None;
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(6.0);
+                                egui::Grid::new("slice_edit_grid")
+                                    .num_columns(2)
+                                    .spacing([12.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label(tr(lang, "wheel.slice_label"));
+                                        ui.text_edit_singleline(&mut sl.label);
+                                        ui.end_row();
+
+                                        ui.label(tr(lang, "wheel.slice_sub"));
+                                        ui.text_edit_singleline(&mut sl.subtitle);
+                                        ui.end_row();
+
+                                        ui.label(tr(lang, "settings.output_format"));
+                                        ComboBox::from_id_salt("wheel_slice_fmt")
+                                            .selected_text(sl.output_type.display_name())
+                                            .show_ui(ui, |ui| {
+                                                for &ot in OutputType::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut sl.output_type,
+                                                            ot,
+                                                            ot.display_name(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        sl.preset.output_type = ot;
+                                                        sl.label = ot.display_name().to_string();
+                                                    }
+                                                }
+                                            });
+                                        ui.end_row();
+
+                                        if sl.output_type == OutputType::Pdf {
+                                            ui.label(tr(lang, "label.page_size"));
+                                            ComboBox::from_id_salt("wheel_slice_pdf_sz")
+                                                .selected_text(tr_pdf_size(
+                                                    lang,
+                                                    sl.preset.pdf_page_size_mode,
+                                                ))
+                                                .show_ui(ui, |ui| {
+                                                    for &m in PdfPageSizeMode::ALL {
+                                                        ui.selectable_value(
+                                                            &mut sl.preset.pdf_page_size_mode,
+                                                            m,
+                                                            tr_pdf_size(lang, m),
+                                                        );
+                                                    }
+                                                });
+                                            ui.end_row();
+
+                                            ui.label(tr(lang, "label.compress_images"));
+                                            ui.checkbox(&mut sl.preset.pdf_compress_images, "");
+                                            ui.end_row();
+                                        } else if sl.output_type.category() == FileCategory::Image {
+                                            ui.label(tr(lang, "label.quality"));
+                                            ui.add(egui::Slider::new(&mut sl.preset.quality, 10..=100));
+                                            ui.end_row();
+
+                                            ui.label(tr(lang, "settings.image_scale"));
+                                            ui.add(egui::Slider::new(
+                                                &mut sl.preset.scale_percent,
+                                                10.0..=200.0,
+                                            ));
+                                            ui.end_row();
+                                        } else if sl.output_type.category() == FileCategory::Audio {
+                                            ui.label(tr(lang, "settings.audio_bitrate"));
+                                            ui.add(egui::Slider::new(
+                                                &mut sl.preset.audio_bitrate_kbps,
+                                                64..=320,
+                                            ));
+                                            ui.end_row();
+                                        } else if sl.output_type.category() == FileCategory::Video {
+                                            ui.label(tr(lang, "settings.video_crf"));
+                                            ui.add(egui::Slider::new(
+                                                &mut sl.preset.video_crf,
+                                                14..=36,
+                                            ));
+                                            ui.end_row();
+                                        }
+                                    });
+
+                                if sl.linked_preset_id.is_some() {
+                                    edited_linked_slice = Some(sl.clone());
+                                }
+                            }
+                        });
+                });
+
+            // Right column: Interactive Live Donut Wheel Preview
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(12))
+                .show(&mut cols[1], |ui| {
+                    let faces = self.settings.radial_wheel.faces_for(cat);
+                    let face_count = faces.len().max(1);
+                    let preview_face = faces[face_idx % face_count].clone();
+
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(tr(lang, "wheel.live_preview"))
+                                .size(13.0)
+                                .strong()
+                                .color(palette.text_secondary),
+                        );
+                        ui.add_space(6.0);
+
+                        let out = show_donut_wheel_ex(
+                            ui,
+                            palette,
+                            &preview_face,
+                            &format!("Face {}/{}", (face_idx % face_count) + 1, face_count),
+                            &preview_face.title,
+                            148.0,
+                            None,
+                            None,
+                        );
+
+                        if let Some(idx) = out.clicked_idx {
+                            self.wheel_edit_slice = idx;
+                        }
+                        if out.wheel_flipped {
+                            self.wheel_edit_face = (self.wheel_edit_face + 1) % face_count;
+                            self.wheel_edit_slice = 0;
+                        }
+                    });
+                });
+        });
+
+        if let Some(sl) = edited_linked_slice {
+            RadialWheelConfig::sync_slice_to_presets(&sl, &mut self.settings.presets);
+        }
+    }
+
+    fn render_diagnostics_view(&mut self, ui: &mut Ui, palette: &ThemePalette) {
+        let lang = self.lang();
+        let logs = self.manager.get_logs();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr(lang, "diag.title"))
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(tr(lang, "diag.clear")).clicked() {
+                    self.manager.clear_logs();
+                }
+                if ui.button(tr(lang, "diag.copy")).clicked() {
+                    ui.ctx().copy_text(logs.join("\n"));
+                }
+            });
+        });
+        ui.add_space(8.0);
+        Frame::new()
+            .fill(palette.card_bg)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0_f32, palette.border_light))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    for line in &logs {
+                        ui.label(RichText::new(line).monospace().size(12.0));
+                    }
+                });
+            });
+    }
+
+    fn render_help_view(&self, ui: &mut Ui, palette: &ThemePalette) {
+        let lang = self.lang();
+        ScrollArea::vertical().show(ui, |ui| {
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(tr(lang, "help.shortcuts")).size(15.0).strong());
+                    ui.add_space(6.0);
+                    for (k, d) in [
+                        ("Ctrl + O", "Add files / Thêm tệp nhanh"),
+                        ("Ctrl + Space", "Toggle Radial Donut Wheel / Mở Vòng xoay nhanh"),
+                        ("Tab / Mouse Wheel", "Flip Donut Wheel face (1/2) / Đổi mặt vòng xoay"),
+                        ("F2", "Open Settings / Mở Cài đặt"),
+                        ("Ctrl + L", "Diagnostics & Logs / Xem Nhật ký"),
+                        ("Esc", "Back to Convert view / Quay lại màn hình chính"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(k).monospace().strong().color(palette.primary));
+                            ui.label(format!("— {d}"));
+                        });
+                    }
+
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(tr(lang, "help.templates")).size(15.0).strong());
+                    ui.add_space(6.0);
+                    for (tok, desc) in [
+                        ("(p)", "Source parent folder / Thư mục chứa tệp gốc"),
+                        ("(p:d), (p:p), (p:v), (p:m)", "Desktop, Pictures, Videos, Music"),
+                        ("(f) / (F)", "Filename without extension (original / UPPER)"),
+                        ("(o) / (O)", "Output extension (lower / UPPER)"),
+                        ("(i) / (I)", "Input extension (lower / UPPER)"),
+                        ("(d0), (d1)", "Parent / Grandparent folder name"),
+                        ("(n:i) / (n:c)", "Batch index / total count"),
+                        ("(d:yyyyMMdd)", "Current date/time format"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tok)
+                                    .monospace()
+                                    .strong()
+                                    .color(palette.accent_banner_fg),
+                            );
+                            ui.label(format!("— {desc}"));
+                        });
+                    }
+                });
+        });
+    }
+
+    fn render_engine_status(
+        &self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        jobs: &[allconvert_core::models::ConversionJob],
+    ) {
+        let done = jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Completed)
+            .count();
+        let failed = jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Failed)
+            .count();
+        let running = jobs
+            .iter()
+            .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued))
+            .count();
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Rust Native Engine v1.0.0  •  Workers: {}  •  Active: {}  •  Done: {}  •  Errors: {}",
+                    self.settings.max_parallel_jobs, running, done, failed
+                ))
+                .size(11.5)
+                .color(palette.text_muted),
+            );
+        });
+    }
+}
+
+fn paint_star_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    outer_r: f32,
+    filled: bool,
+    star_color: Color32,
+    outline_color: Color32,
+) {
+    let inner_r = outer_r * 0.44;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(egui::pos2(
+            center.x + angle.cos() * r,
+            center.y + angle.sin() * r,
+        ));
+    }
+    if filled {
+        for i in 0..10 {
+            let next = (i + 1) % 10;
+            painter.add(egui::Shape::convex_polygon(
+                vec![center, pts[i], pts[next]],
+                star_color,
+                Stroke::NONE,
+            ));
+        }
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.0_f32, star_color)));
+    } else {
+        painter.add(egui::Shape::closed_line(
+            pts,
+            Stroke::new(1.2_f32, outline_color),
+        ));
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut val = bytes as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.1} {}", UNITS[idx])
+    }
+}
