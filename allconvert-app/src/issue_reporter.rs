@@ -77,27 +77,26 @@ pub fn generate_issue_code(category: &str, detail: &str) -> String {
     format!("AC-{}-{:06X}", category.to_uppercase(), (h & 0xFF_FFFF))
 }
 
-/// Builds a pre-filled GitHub New Issue URL containing the Issue Code, error/freeze detail,
-/// and client machine specs (zero embedded API tokens required).
+/// Builds a pre-filled GitHub New Issue URL containing the Issue Code, client machine specs,
+/// and the full contents of `crash.log` directly in the Issue description.
 pub fn build_github_issue_url(
     issue_code: &str,
     category: &str,
     summary: &str,
-    details: &str,
+    crash_log_content: &str,
     specs: &MachineSpecs,
 ) -> String {
     let title = format!("[{issue_code}] {summary}");
-    let trimmed_details: String = details.chars().take(1800).collect();
+    // Keep total encoded URL safely under Windows & browser URL length limits (~8 KB)
+    let trimmed_log: String = crash_log_content.chars().take(2400).collect();
 
     let body = format!(
         "### Issue Code\n`{issue_code}` (`{category}`)\n\n\
          ### Client System Specs\n{}\n\n\
-         ### Attached Log (`crash.log`)\n\
-         > **Note:** `%LOCALAPPDATA%\\AllConvertRust\\crash.log` has been copied to your clipboard — press **`Ctrl + V`** below to upload it as a file attachment, or submit directly with the embedded log below.\n\n\
-         <details>\n<summary>crash.log (click to expand)</summary>\n\n```text\n{}\n```\n</details>\n\n\
+         ### Diagnostic Log (`crash.log`)\n```text\n{}\n```\n\n\
          ### Steps to Reproduce (Optional)\n1. ...\n",
         specs.format_markdown(),
-        trimmed_details
+        trimmed_log.trim()
     );
 
     let label = match category {
@@ -116,13 +115,13 @@ pub fn build_github_issue_url(
 }
 
 /// Persists crash/freeze report locally to `%LOCALAPPDATA%\AllConvertRust\crash.log`
-/// and returns the written file path.
+/// and returns `(file_path, full_log_content)`.
 pub fn write_crash_log(
     issue_code: &str,
     category: &str,
     details: &str,
     specs: &MachineSpecs,
-) -> std::path::PathBuf {
+) -> (std::path::PathBuf, String) {
     let log_path = SettingsStore::app_data_dir().join("crash.log");
     if let Some(p) = log_path.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -131,65 +130,39 @@ pub fn write_crash_log(
         "Issue Code: {issue_code}\nCategory: {category}\n\nSystem Specs:\n{}\n\nDetails:\n{details}\n",
         specs.format_markdown()
     );
-    let _ = std::fs::write(&log_path, content);
-    log_path
+    let _ = std::fs::write(&log_path, &content);
+    let saved = std::fs::read_to_string(&log_path).unwrap_or(content);
+    (log_path, saved)
 }
 
-/// Copies `crash.log` as a Windows FileDrop (`CF_HDROP`) object into the clipboard so
-/// pressing `Ctrl + V` on GitHub Issues uploads it immediately as a file attachment.
-fn copy_file_to_clipboard(path: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let escaped = path.display().to_string().replace('\'', "''");
-        let ps = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $list = New-Object System.Collections.Specialized.StringCollection; \
-             [void]$list.Add('{escaped}'); \
-             [System.Windows.Forms.Clipboard]::SetFileDropList($list)"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &ps])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-    }
-}
-
-/// Opens the pre-filled GitHub Issue URL in the user's default browser and copies `crash.log`
-/// to the clipboard for 1-keystroke (`Ctrl + V`) file attachment.
+/// Opens the pre-filled GitHub Issue URL in the user's default browser with the contents
+/// of `crash.log` automatically filled into the Issue description.
 pub fn open_github_issue(category: &str, summary: &str, details: &str) -> String {
     let specs = MachineSpecs::collect();
     let code = generate_issue_code(category, details);
-    let log_path = write_crash_log(&code, category, details, &specs);
-    copy_file_to_clipboard(&log_path);
-    let url = build_github_issue_url(&code, category, summary, details, &specs);
+    let (_log_path, log_content) = write_crash_log(&code, category, details, &specs);
+    let url = build_github_issue_url(&code, category, summary, &log_content, &specs);
     open_url(&url);
     code
 }
 
 /// Shows a native Windows Yes/No dialog with the Issue Code; if user clicks Yes,
-/// copies `crash.log` to clipboard (ready to `Ctrl + V` attach) and opens the pre-filled GitHub Issue page.
+/// opens the GitHub Issue page with `crash.log` content and client specs already filled in.
 pub fn prompt_and_report_issue(category: &str, title: &str, summary: &str, details: &str) {
     let specs = MachineSpecs::collect();
     let code = generate_issue_code(category, details);
-    let log_path = write_crash_log(&code, category, details, &specs);
-    let url = build_github_issue_url(&code, category, summary, details, &specs);
+    let (log_path, log_content) = write_crash_log(&code, category, details, &specs);
+    let url = build_github_issue_url(&code, category, summary, &log_content, &specs);
 
     let short_err: String = details.chars().take(420).collect();
     let prompt_msg = format!(
         "Issue Code: {code}\n\n{short_err}\n\n\
          Tệp log đã lưu tại: {}\n\
-         Bạn có muốn mở trang GitHub Issues đã điền sẵn mã lỗi & thông số máy (tệp crash.log được copy sẵn để Ctrl+V đính kèm) không?",
+         Bạn có muốn mở trang GitHub Issues đã tự động điền sẵn nội dung crash.log và thông số máy không?",
         log_path.display()
     );
 
     if show_yes_no_error_dialog(title, &prompt_msg) {
-        copy_file_to_clipboard(&log_path);
         open_url(&url);
     }
 }
