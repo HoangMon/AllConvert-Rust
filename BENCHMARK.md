@@ -1,6 +1,6 @@
 # Empirical Performance Evaluation: Native Rust Architecture vs. Managed .NET 8 (C# WPF) for a Windows Desktop File Conversion Utility
 
-**Systems Under Test:** AllConvert Rust (`v1.0.0`, Static CRT + Dual Graphics Backend) and AllConvert C# (`v1.0.0`, `.NET 8 WPF`)  
+**Systems Under Test:** AllConvert Rust (`v1.0.3R`, Static CRT + Dual Graphics Backend) and AllConvert C# (`v2.3`, `.NET 8 WPF`)  
 **Evaluation Date:** December 10, 2026  
 
 ---
