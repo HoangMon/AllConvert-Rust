@@ -3,6 +3,7 @@
 mod app;
 mod donut_widget;
 mod global_drag;
+mod issue_reporter;
 mod theme;
 
 use app::{ActiveView, AllConvertApp, StartupLaunch};
@@ -24,22 +25,6 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
         width: decoded.width(),
         height: decoded.height(),
     }))
-}
-
-fn show_error_dialog(title: &str, message: &str) {
-    #[cfg(windows)]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let mut t: Vec<u16> = OsStr::new(title).encode_wide().collect();
-        t.push(0);
-        let mut m: Vec<u16> = OsStr::new(message).encode_wide().collect();
-        m.push(0);
-        unsafe {
-            MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
-        }
-    }
 }
 
 fn parse_cli() -> StartupLaunch {
@@ -136,15 +121,15 @@ fn build_native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
 }
 
 fn main() {
-    // Log and display any unexpected panic instead of exiting silently
+    // Log, display, and offer 1-click GitHub Issue reporting on any unexpected panic
     std::panic::set_hook(Box::new(|info| {
-        let msg = format!("AllConvert Rust encountered an unexpected error:\n\n{info}");
-        let log_path = allconvert_core::settings::SettingsStore::app_data_dir().join("crash.log");
-        if let Some(p) = log_path.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
-        let _ = std::fs::write(&log_path, &msg);
-        show_error_dialog("AllConvert Rust - Error", &msg);
+        let msg = format!("{info}");
+        issue_reporter::prompt_and_report_issue(
+            "CRASH",
+            "AllConvert Rust - Crash Report",
+            "Application Crash / Panic",
+            &msg,
+        );
     }));
 
     // 1. Try fast native OpenGL (`glow`) first (best startup speed & ~5 MB background RAM)
@@ -167,9 +152,14 @@ fn main() {
 
         if let Err(wgpu_err) = wgpu_res {
             let msg = format!(
-                "Failed to initialize graphics backend.\n\nOpenGL (glow): {glow_err}\nDirectX/WGPU: {wgpu_err}"
+                "Failed to initialize graphics backend.\nOpenGL (glow): {glow_err}\nDirectX/WGPU: {wgpu_err}"
             );
-            show_error_dialog("AllConvert Rust - Graphics Error", &msg);
+            issue_reporter::prompt_and_report_issue(
+                "GFX",
+                "AllConvert Rust - Graphics Error",
+                "Graphics Backend Initialization Failed",
+                &msg,
+            );
         }
     }
 }

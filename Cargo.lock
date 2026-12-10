@@ -49,6 +49,7 @@ dependencies = [
  "rfd",
  "uuid",
  "windows-sys 0.59.0",
+ "winreg",
  "winresource",
 ]
 

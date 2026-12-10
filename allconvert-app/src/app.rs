@@ -1,5 +1,6 @@
 use crate::donut_widget::show_donut_wheel_ex;
 use crate::global_drag::{GlobalDragEvent, GlobalDragWatcher};
+use crate::issue_reporter::{self, FreezeWatchdog};
 use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
 use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
 use allconvert_core::engines::ffmpeg_engine::FfmpegEngine;
@@ -66,6 +67,7 @@ pub struct AllConvertApp {
     settings: AppSettings,
     manager: ConversionManager,
     drag_watcher: GlobalDragWatcher,
+    freeze_watchdog: FreezeWatchdog,
     floating_overlay: Option<FloatingWheelState>,
     view: ActiveView,
     settings_tab: SettingsTab,
@@ -109,6 +111,7 @@ impl AllConvertApp {
             settings,
             manager,
             drag_watcher,
+            freeze_watchdog: FreezeWatchdog::start(),
             floating_overlay: None,
             view: launch.initial_view,
             settings_tab: SettingsTab::General,
@@ -533,6 +536,7 @@ impl eframe::App for AllConvertApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.freeze_watchdog.begin_frame();
         if self.applied_dark_mode != Some(self.settings.dark_mode) {
             self.cached_palette = apply_theme(ctx, self.settings.dark_mode);
             self.applied_dark_mode = Some(self.settings.dark_mode);
@@ -608,6 +612,7 @@ impl eframe::App for AllConvertApp {
                 ActiveView::Settings => self.render_settings_view(ui, &palette, &jobs),
                 ActiveView::Help => self.render_help_view(ui, &palette),
             });
+        self.freeze_watchdog.end_frame();
     }
 }
 
@@ -2336,6 +2341,35 @@ impl AllConvertApp {
                     .strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let report_btn = egui::Button::new(
+                    RichText::new(tr(lang, "diag.report_github"))
+                        .color(Color32::WHITE)
+                        .strong(),
+                )
+                .fill(palette.danger)
+                .stroke(Stroke::NONE);
+                if ui.add(report_btn).clicked() {
+                    let recent: String = logs
+                        .iter()
+                        .rev()
+                        .take(25)
+                        .rev()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let detail = if recent.is_empty() {
+                        "Manual diagnostic report submitted from Settings -> Diagnostics.".to_string()
+                    } else {
+                        recent
+                    };
+                    let code = issue_reporter::open_github_issue(
+                        "REPORT",
+                        "User Diagnostic Issue Report",
+                        &detail,
+                    );
+                    self.manager
+                        .log(format!("Opened GitHub Issue reporter with code {code}."));
+                }
                 if ui.button(tr(lang, "diag.clear")).clicked() {
                     self.manager.clear_logs();
                 }
