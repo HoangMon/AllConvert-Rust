@@ -8,7 +8,8 @@ pub enum TrayEvent {
     Exit,
 }
 
-/// Native Windows System Tray (`Shell_NotifyIconW`) running on a lightweight dedicated Win32 message thread.
+/// Native Windows System Tray (`Shell_NotifyIconW`) with a fixed `NIF_GUID` and
+/// synchronous `NIM_DELETE` on shutdown so there is strictly at most ONE tray icon.
 pub struct SystemTray {
     events: Arc<Mutex<Vec<TrayEvent>>>,
     #[cfg(windows)]
@@ -49,15 +50,18 @@ impl SystemTray {
         }
     }
 
+    /// Synchronously deletes the tray icon (prevents ghost icons when exiting quickly).
     pub fn shutdown(&self) {
         #[cfg(windows)]
         {
             use std::sync::atomic::Ordering;
             use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-            let raw = self.hwnd_raw.load(Ordering::Relaxed);
+            let raw = self.hwnd_raw.swap(0, Ordering::SeqCst);
             if raw != 0 {
+                let hwnd = raw as *mut _;
                 unsafe {
-                    PostMessageW(raw as *mut _, WM_CLOSE, 0, 0);
+                    win32_tray::remove_tray_icon(hwnd);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             }
         }
@@ -77,10 +81,12 @@ mod win32_tray {
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
+    use windows_sys::core::GUID;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+        NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -96,6 +102,14 @@ mod win32_tray {
     const CMD_WHEEL: usize = 2;
     const CMD_SETTINGS: usize = 3;
     const CMD_EXIT: usize = 4;
+
+    /// Permanent GUID uniquely identifying AllConvert Rust's single System Tray icon.
+    const TRAY_GUID: GUID = GUID {
+        data1: 0xA11C_0A7E,
+        data2: 0x5255,
+        data3: 0x5354,
+        data4: [0x8B, 0x41, 0x41, 0x4C, 0x4C, 0x43, 0x4F, 0x4E],
+    };
 
     struct TrayShared {
         events: Arc<Mutex<Vec<TrayEvent>>>,
@@ -192,11 +206,13 @@ mod win32_tray {
         }
     }
 
-    unsafe fn remove_tray_icon(hwnd: HWND) {
+    pub unsafe fn remove_tray_icon(hwnd: HWND) {
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = hwnd;
         nid.uID = TRAY_UID;
+        nid.uFlags = NIF_GUID;
+        nid.guidItem = TRAY_GUID;
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
 
@@ -241,9 +257,11 @@ mod win32_tray {
             if hwnd.is_null() {
                 return;
             }
-            hwnd_out.store(hwnd as isize, Ordering::Relaxed);
+            hwnd_out.store(hwnd as isize, Ordering::SeqCst);
 
-            // Load embedded AppIcon.ico (resource ID 1 from winresource) with system fallback
+            // Purge any stale/ghost icon from a previous run with the same GUID
+            remove_tray_icon(hwnd);
+
             let mut hicon = LoadIconW(hinstance, 1usize as *const u16);
             if hicon.is_null() {
                 hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
@@ -253,7 +271,8 @@ mod win32_tray {
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = hwnd;
             nid.uID = TRAY_UID;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.uFlags = NIF_GUID | NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.guidItem = TRAY_GUID;
             nid.uCallbackMessage = WM_TRAYICON;
             nid.hIcon = hicon;
 
@@ -261,7 +280,11 @@ mod win32_tray {
             let copy_len = tip.len().min(nid.szTip.len() - 1);
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
-            Shell_NotifyIconW(NIM_ADD, &nid);
+            // If NIM_ADD fails because an orphaned GUID entry existed, delete and re-add once
+            if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+                remove_tray_icon(hwnd);
+                Shell_NotifyIconW(NIM_ADD, &nid);
+            }
 
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

@@ -667,6 +667,10 @@ impl eframe::App for AllConvertApp {
         egui::Rgba::TRANSPARENT.to_array()
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.tray.shutdown();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.freeze_watchdog.begin_frame();
         if self.applied_dark_mode != Some(self.settings.dark_mode) {
