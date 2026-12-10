@@ -18,6 +18,7 @@ pub struct MachineSpecs {
     pub ram_total_gb: f64,
     pub ram_avail_gb: f64,
     pub gpu_name: String,
+    pub gpu_driver: String,
     pub ffmpeg_ready: bool,
     pub pdfium_ready: bool,
 }
@@ -28,7 +29,7 @@ impl MachineSpecs {
             .map(|n| n.get())
             .unwrap_or(1);
 
-        let (os_name, cpu_name, gpu_name) = read_windows_registry_specs();
+        let (os_name, cpu_name, gpu_name, gpu_driver) = read_windows_registry_specs();
         let (ram_total_gb, ram_avail_gb) = read_windows_memory_gb();
 
         Self {
@@ -39,6 +40,7 @@ impl MachineSpecs {
             ram_total_gb,
             ram_avail_gb,
             gpu_name,
+            gpu_driver,
             ffmpeg_ready: FfmpegEngine::find_ffmpeg("").is_some(),
             pdfium_ready: PdfEngine::find_pdfium_dll().is_some(),
         }
@@ -50,7 +52,7 @@ impl MachineSpecs {
              - **OS:** {}\n\
              - **CPU:** {} ({} logical cores)\n\
              - **RAM:** {:.1} GB total ({:.1} GB available)\n\
-             - **GPU:** {}\n\
+             - **GPU / Driver:** {} ({})\n\
              - **Tools:** FFmpeg={}, PDFium={}",
             self.app_version,
             self.os_name,
@@ -59,6 +61,7 @@ impl MachineSpecs {
             self.ram_total_gb,
             self.ram_avail_gb,
             self.gpu_name,
+            self.gpu_driver,
             if self.ffmpeg_ready { "Ready" } else { "Missing" },
             if self.pdfium_ready { "Ready" } else { "Missing" },
         )
@@ -89,7 +92,9 @@ pub fn build_github_issue_url(
     let body = format!(
         "### Issue Code\n`{issue_code}` (`{category}`)\n\n\
          ### Client System Specs\n{}\n\n\
-         ### Error / Diagnostic Details\n```text\n{}\n```\n\n\
+         ### Attached Log (`crash.log`)\n\
+         > **Note:** `%LOCALAPPDATA%\\AllConvertRust\\crash.log` has been copied to your clipboard — press **`Ctrl + V`** below to upload it as a file attachment, or submit directly with the embedded log below.\n\n\
+         <details>\n<summary>crash.log (click to expand)</summary>\n\n```text\n{}\n```\n</details>\n\n\
          ### Steps to Reproduce (Optional)\n1. ...\n",
         specs.format_markdown(),
         trimmed_details
@@ -110,8 +115,14 @@ pub fn build_github_issue_url(
     )
 }
 
-/// Persists crash/freeze report locally to `%LOCALAPPDATA%\AllConvertRust\crash.log`.
-pub fn write_crash_log(issue_code: &str, category: &str, details: &str, specs: &MachineSpecs) {
+/// Persists crash/freeze report locally to `%LOCALAPPDATA%\AllConvertRust\crash.log`
+/// and returns the written file path.
+pub fn write_crash_log(
+    issue_code: &str,
+    category: &str,
+    details: &str,
+    specs: &MachineSpecs,
+) -> std::path::PathBuf {
     let log_path = SettingsStore::app_data_dir().join("crash.log");
     if let Some(p) = log_path.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -121,38 +132,64 @@ pub fn write_crash_log(issue_code: &str, category: &str, details: &str, specs: &
         specs.format_markdown()
     );
     let _ = std::fs::write(&log_path, content);
+    log_path
 }
 
-/// Opens the pre-filled GitHub Issue URL in the user's default browser.
-pub fn open_github_issue(
-    category: &str,
-    summary: &str,
-    details: &str,
-) -> String {
+/// Copies `crash.log` as a Windows FileDrop (`CF_HDROP`) object into the clipboard so
+/// pressing `Ctrl + V` on GitHub Issues uploads it immediately as a file attachment.
+fn copy_file_to_clipboard(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = path.display().to_string().replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $list = New-Object System.Collections.Specialized.StringCollection; \
+             [void]$list.Add('{escaped}'); \
+             [System.Windows.Forms.Clipboard]::SetFileDropList($list)"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+/// Opens the pre-filled GitHub Issue URL in the user's default browser and copies `crash.log`
+/// to the clipboard for 1-keystroke (`Ctrl + V`) file attachment.
+pub fn open_github_issue(category: &str, summary: &str, details: &str) -> String {
     let specs = MachineSpecs::collect();
     let code = generate_issue_code(category, details);
-    write_crash_log(&code, category, details, &specs);
+    let log_path = write_crash_log(&code, category, details, &specs);
+    copy_file_to_clipboard(&log_path);
     let url = build_github_issue_url(&code, category, summary, details, &specs);
     open_url(&url);
     code
 }
 
 /// Shows a native Windows Yes/No dialog with the Issue Code; if user clicks Yes,
-/// opens the pre-filled GitHub Issue page with full error details and client specs.
+/// copies `crash.log` to clipboard (ready to `Ctrl + V` attach) and opens the pre-filled GitHub Issue page.
 pub fn prompt_and_report_issue(category: &str, title: &str, summary: &str, details: &str) {
     let specs = MachineSpecs::collect();
     let code = generate_issue_code(category, details);
-    write_crash_log(&code, category, details, &specs);
+    let log_path = write_crash_log(&code, category, details, &specs);
     let url = build_github_issue_url(&code, category, summary, details, &specs);
 
     let short_err: String = details.chars().take(420).collect();
     let prompt_msg = format!(
         "Issue Code: {code}\n\n{short_err}\n\n\
-         Bạn có muốn gửi tự động mã lỗi và thông số máy lên trang GitHub Issues để hỗ trợ sửa lỗi nhanh hơn không?\n\
-         (Open pre-filled GitHub Issue with error code & system specs?)"
+         Tệp log đã lưu tại: {}\n\
+         Bạn có muốn mở trang GitHub Issues đã điền sẵn mã lỗi & thông số máy (tệp crash.log được copy sẵn để Ctrl+V đính kèm) không?",
+        log_path.display()
     );
 
     if show_yes_no_error_dialog(title, &prompt_msg) {
+        copy_file_to_clipboard(&log_path);
         open_url(&url);
     }
 }
@@ -280,7 +317,7 @@ fn show_yes_no_error_dialog(title: &str, message: &str) -> bool {
     }
 }
 
-fn read_windows_registry_specs() -> (String, String, String) {
+fn read_windows_registry_specs() -> (String, String, String, String) {
     #[cfg(windows)]
     {
         use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -305,18 +342,30 @@ fn read_windows_registry_specs() -> (String, String, String) {
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "Unknown CPU".to_string());
 
-        let gpu_name = hklm
+        let gpu_key = hklm
             .open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000")
-            .ok()
+            .ok();
+        let gpu_name = gpu_key
+            .as_ref()
             .and_then(|k| k.get_value::<String, _>("DriverDesc").ok())
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "Unknown GPU".to_string());
+        let gpu_driver = gpu_key
+            .as_ref()
+            .and_then(|k| k.get_value::<String, _>("DriverVersion").ok())
+            .map(|s| format!("v{}", s.trim()))
+            .unwrap_or_else(|| "Unknown Driver".to_string());
 
-        return (os_name, cpu_name, gpu_name);
+        return (os_name, cpu_name, gpu_name, gpu_driver);
     }
     #[cfg(not(windows))]
     {
-        ("Unknown OS".into(), "Unknown CPU".into(), "Unknown GPU".into())
+        (
+            "Unknown OS".into(),
+            "Unknown CPU".into(),
+            "Unknown GPU".into(),
+            "Unknown Driver".into(),
+        )
     }
 }
 
