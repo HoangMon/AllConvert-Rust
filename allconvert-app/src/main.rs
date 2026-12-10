@@ -5,6 +5,7 @@ mod donut_widget;
 mod global_drag;
 mod issue_reporter;
 mod theme;
+mod tray;
 
 use app::{ActiveView, AllConvertApp, StartupLaunch};
 use std::io::Cursor;
@@ -33,6 +34,7 @@ fn parse_cli() -> StartupLaunch {
         initial_view: ActiveView::Convert,
         convert_preset_name: None,
         files: Vec::new(),
+        start_hidden_in_tray: false,
     };
 
     let mut i = 0;
@@ -46,6 +48,8 @@ fn parse_cli() -> StartupLaunch {
             }
             "--startup" => {
                 launch.initial_view = ActiveView::Convert;
+                let saved = allconvert_core::settings::SettingsStore::load();
+                launch.start_hidden_in_tray = saved.start_minimized_to_tray;
             }
             "--convert" => {
                 if i + 1 < args.len() {
@@ -65,11 +69,15 @@ fn parse_cli() -> StartupLaunch {
     launch
 }
 
-fn build_native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
+fn build_native_options(
+    renderer: eframe::Renderer,
+    start_hidden: bool,
+) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("AllConvert Rust")
         .with_inner_size([1020.0, 640.0])
         .with_min_inner_size([780.0, 520.0])
+        .with_visible(!start_hidden)
         .with_drag_and_drop(true);
 
     if let Some(icon) = load_window_icon() {
@@ -134,9 +142,10 @@ fn main() {
 
     // 1. Try fast native OpenGL (`glow`) first (best startup speed & ~5 MB background RAM)
     let launch_gl = parse_cli();
+    let hidden_gl = launch_gl.start_hidden_in_tray;
     let glow_res = eframe::run_native(
         "AllConvert Rust",
-        build_native_options(eframe::Renderer::Glow),
+        build_native_options(eframe::Renderer::Glow, hidden_gl),
         Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_gl)))),
     );
 
@@ -144,9 +153,10 @@ fn main() {
         // 2. Automatic fallback to `wgpu` (DirectX 12 / DirectX 11 / Microsoft WARP software renderer)
         //    so Windows 10/11 VMs (VMware, VirtualBox, Hyper-V, RDP) always launch cleanly!
         let launch_wgpu = parse_cli();
+        let hidden_wgpu = launch_wgpu.start_hidden_in_tray;
         let wgpu_res = eframe::run_native(
             "AllConvert Rust",
-            build_native_options(eframe::Renderer::Wgpu),
+            build_native_options(eframe::Renderer::Wgpu, hidden_wgpu),
             Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_wgpu)))),
         );
 

@@ -2,6 +2,7 @@ use crate::donut_widget::show_donut_wheel_ex;
 use crate::global_drag::{GlobalDragEvent, GlobalDragWatcher};
 use crate::issue_reporter::{self, FreezeWatchdog};
 use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
+use crate::tray::{SystemTray, TrayEvent};
 use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
 use allconvert_core::engines::ffmpeg_engine::FfmpegEngine;
 use allconvert_core::engines::pdf_engine::PdfEngine;
@@ -45,6 +46,7 @@ pub struct StartupLaunch {
     pub initial_view: ActiveView,
     pub convert_preset_name: Option<String>,
     pub files: Vec<PathBuf>,
+    pub start_hidden_in_tray: bool,
 }
 
 #[derive(Default)]
@@ -68,6 +70,8 @@ pub struct AllConvertApp {
     manager: ConversionManager,
     drag_watcher: GlobalDragWatcher,
     freeze_watchdog: FreezeWatchdog,
+    tray: SystemTray,
+    allow_true_close: bool,
     floating_overlay: Option<FloatingWheelState>,
     view: ActiveView,
     settings_tab: SettingsTab,
@@ -112,6 +116,8 @@ impl AllConvertApp {
             manager,
             drag_watcher,
             freeze_watchdog: FreezeWatchdog::start(),
+            tray: SystemTray::start(cc.egui_ctx.clone()),
+            allow_true_close: false,
             floating_overlay: None,
             view: launch.initial_view,
             settings_tab: SettingsTab::General,
@@ -375,6 +381,35 @@ impl AllConvertApp {
         }
     }
 
+    fn poll_tray_events(&mut self, ctx: &egui::Context) {
+        for ev in self.tray.drain_events() {
+            match ev {
+                TrayEvent::OpenMain => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::OpenWheel => {
+                    self.view = ActiveView::Wheel;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::OpenSettings => {
+                    self.view = ActiveView::Settings;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayEvent::Exit => {
+                    self.allow_true_close = true;
+                    self.tray.shutdown();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
     fn render_floating_wheel_overlay(&mut self, ctx: &egui::Context, palette: &ThemePalette) {
         let Some(anchor) = self.floating_overlay.as_ref().map(|o| o.anchor_pos) else {
             return;
@@ -556,7 +591,18 @@ impl eframe::App for AllConvertApp {
         self.handle_dropped_files(ctx);
         self.poll_ffmpeg_download();
         self.poll_global_drag_events(ctx);
+        self.poll_tray_events(ctx);
         self.render_floating_wheel_overlay(ctx, &palette);
+
+        // When minimized-to-tray mode is enabled, clicking X hides cleanly to System Tray
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.settings.start_minimized_to_tray
+            && !self.allow_true_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            GlobalDragWatcher::trim_working_set();
+        }
 
         let jobs = self.manager.snapshot_jobs();
         let has_active = jobs
@@ -1543,6 +1589,10 @@ impl AllConvertApp {
                             self.settings.start_with_windows,
                         );
                     }
+                    ui.checkbox(
+                        &mut self.settings.start_minimized_to_tray,
+                        tr(lang, "settings.start_minimized_tray"),
+                    );
                     if ui
                         .checkbox(
                             &mut self.settings.enable_ctrl_drag_wheel,
@@ -1557,7 +1607,95 @@ impl AllConvertApp {
 
             ui.add_space(12.0);
 
-            // Windows Integration & External Tools Card
+            // Windows Explorer Right-Click Context Menu Integration Card
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    let ctx_installed = WindowsIntegration::is_context_menu_installed();
+                    ui.label(
+                        RichText::new(tr(lang, "settings.ctx_title"))
+                            .strong()
+                            .size(14.5)
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(tr(lang, "settings.ctx_desc"))
+                            .size(12.0)
+                            .color(palette.text_muted),
+                    );
+                    ui.add_space(10.0);
+
+                    // Status banner pill
+                    let (st_bg, st_border, st_fg, st_key) = if ctx_installed {
+                        (
+                            palette.primary_soft,
+                            palette.border_light,
+                            palette.primary,
+                            "settings.ctx_active",
+                        )
+                    } else {
+                        (
+                            palette.subtle_bg,
+                            palette.border_light,
+                            palette.text_muted,
+                            "settings.ctx_inactive",
+                        )
+                    };
+                    Frame::new()
+                        .fill(st_bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, st_border))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(tr(lang, st_key)).size(12.5).strong().color(st_fg));
+                        });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let reg_btn = egui::Button::new(
+                            RichText::new(tr(lang, "btn.install_ctx"))
+                                .size(12.5)
+                                .strong()
+                                .color(palette.text_primary),
+                        )
+                        .fill(palette.subtle_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                        .min_size(Vec2::new(0.0, 34.0));
+                        if ui.add(reg_btn).clicked() {
+                            match WindowsIntegration::install_context_menu(&self.settings.presets) {
+                                Ok(()) => {
+                                    self.toast_message =
+                                        Some((tr(lang, "msg.ctx_installed").to_string(), false));
+                                }
+                                Err(e) => self.toast_message = Some((e, true)),
+                            }
+                        }
+
+                        let unreg_btn = egui::Button::new(
+                            RichText::new(tr(lang, "btn.uninstall_ctx"))
+                                .size(12.5)
+                                .strong()
+                                .color(palette.danger),
+                        )
+                        .fill(palette.danger_soft)
+                        .stroke(Stroke::new(1.0_f32, palette.danger))
+                        .min_size(Vec2::new(0.0, 34.0));
+                        if ui.add_enabled(ctx_installed, unreg_btn).clicked() {
+                            let _ = WindowsIntegration::uninstall_context_menu();
+                            self.toast_message =
+                                Some((tr(lang, "msg.ctx_uninstalled").to_string(), false));
+                        }
+                    });
+                });
+
+            ui.add_space(12.0);
+
+            // External Tools & Engine Status Card
             Frame::new()
                 .fill(palette.card_bg)
                 .corner_radius(CornerRadius::same(10))
@@ -1570,26 +1708,6 @@ impl AllConvertApp {
                             .size(14.5),
                     );
                     ui.add_space(8.0);
-
-                    ui.horizontal(|ui| {
-                        let ctx_installed = WindowsIntegration::is_context_menu_installed();
-                        if ui.button(tr(lang, "btn.install_ctx")).clicked() {
-                            match WindowsIntegration::install_context_menu(&self.settings.presets) {
-                                Ok(()) => {
-                                    self.toast_message =
-                                        Some((tr(lang, "msg.ctx_installed").to_string(), false));
-                                }
-                                Err(e) => self.toast_message = Some((e, true)),
-                            }
-                        }
-                        if ctx_installed && ui.button(tr(lang, "btn.uninstall_ctx")).clicked() {
-                            let _ = WindowsIntegration::uninstall_context_menu();
-                            self.toast_message =
-                                Some((tr(lang, "msg.ctx_uninstalled").to_string(), false));
-                        }
-                    });
-
-                    ui.add_space(10.0);
 
                     let ffmpeg_path = FfmpegEngine::find_ffmpeg(&self.settings.custom_ffmpeg_path);
                     ui.horizontal(|ui| {
