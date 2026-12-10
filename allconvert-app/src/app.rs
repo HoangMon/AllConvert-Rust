@@ -46,6 +46,13 @@ pub struct StartupLaunch {
     pub files: Vec<PathBuf>,
 }
 
+#[derive(Default)]
+struct FfmpegDownloadState {
+    progress: f32,
+    detail: String,
+    result: Option<Result<PathBuf, String>>,
+}
+
 struct FloatingWheelState {
     anchor_pos: egui::Pos2,
     category: FileCategory,
@@ -68,7 +75,7 @@ pub struct AllConvertApp {
     donut_face_idx: usize,
     pending_wheel_files: Vec<PathBuf>,
     toast_message: Option<(String, bool)>,
-    ffmpeg_downloading: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    ffmpeg_download: Arc<Mutex<FfmpegDownloadState>>,
     is_downloading_ffmpeg: bool,
     input_exts_buffer: String,
     last_edited_preset_id: String,
@@ -111,7 +118,7 @@ impl AllConvertApp {
             donut_face_idx: 0,
             pending_wheel_files: Vec::new(),
             toast_message: None,
-            ffmpeg_downloading: Arc::new(Mutex::new(None)),
+            ffmpeg_download: Arc::new(Mutex::new(FfmpegDownloadState::default())),
             is_downloading_ffmpeg: false,
             input_exts_buffer: String::new(),
             last_edited_preset_id: String::new(),
@@ -146,6 +153,13 @@ impl AllConvertApp {
                 app.manager
                     .enqueue_batch(launch.files, preset, app.settings.clone());
             }
+        }
+
+        // Always check FFmpeg on startup; if missing, auto-download in background with live progress
+        if FfmpegEngine::find_ffmpeg(&app.settings.custom_ffmpeg_path).is_none() {
+            app.manager
+                .log("FFmpeg not found on startup — auto-downloading to local tools folder...");
+            app.start_ffmpeg_download(cc.egui_ctx.clone());
         }
 
         app
@@ -249,10 +263,52 @@ impl AllConvertApp {
         }
     }
 
+    fn start_ffmpeg_download(&mut self, repaint_ctx: egui::Context) {
+        if self.is_downloading_ffmpeg {
+            return;
+        }
+        self.is_downloading_ffmpeg = true;
+        if let Ok(mut st) = self.ffmpeg_download.lock() {
+            st.progress = 0.01;
+            st.detail = String::new();
+            st.result = None;
+        }
+        let state_arc = self.ffmpeg_download.clone();
+        std::thread::spawn(move || {
+            let p_state = state_arc.clone();
+            let p_ctx = repaint_ctx.clone();
+            let res = FfmpegEngine::download_ffmpeg_with_progress(move |pct, detail| {
+                if let Ok(mut st) = p_state.lock() {
+                    st.progress = pct;
+                    st.detail = detail;
+                }
+                p_ctx.request_repaint();
+            });
+            if let Ok(mut st) = state_arc.lock() {
+                st.progress = if res.is_ok() { 1.0 } else { 0.0 };
+                st.result = Some(res);
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn ffmpeg_progress_label(&self, lang: Lang) -> (f32, String) {
+        if let Ok(st) = self.ffmpeg_download.lock() {
+            let text = match st.detail.as_str() {
+                "EXTRACTING" => tr(lang, "msg.ffmpeg_extracting").to_string(),
+                "INSTALLING" | "DONE" => tr(lang, "msg.ffmpeg_installing").to_string(),
+                "" => format!("{}...", tr(lang, "msg.ffmpeg_downloading")),
+                other => format!("{}: {}", tr(lang, "msg.ffmpeg_downloading"), other),
+            };
+            return (st.progress.clamp(0.0, 1.0), text);
+        }
+        (0.0, tr(lang, "msg.ffmpeg_downloading").to_string())
+    }
+
     fn poll_ffmpeg_download(&mut self) {
         if self.is_downloading_ffmpeg {
-            if let Ok(mut slot) = self.ffmpeg_downloading.lock() {
-                if let Some(res) = slot.take() {
+            if let Ok(mut st) = self.ffmpeg_download.lock() {
+                if let Some(res) = st.result.take() {
                     self.is_downloading_ffmpeg = false;
                     match res {
                         Ok(path) => {
@@ -626,6 +682,33 @@ impl AllConvertApp {
         let lang = self.lang();
         if self.selected_preset_idx >= self.settings.presets.len() {
             self.selected_preset_idx = 0;
+        }
+
+        // Live FFmpeg auto-download progress banner (only visible while downloading)
+        if self.is_downloading_ffmpeg {
+            let (pct, label) = self.ffmpeg_progress_label(lang);
+            Frame::new()
+                .fill(palette.primary_soft)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, palette.primary))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(label)
+                                .size(12.5)
+                                .strong()
+                                .color(palette.primary),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(pct)
+                                .desired_height(16.0)
+                                .show_percentage()
+                                .fill(palette.primary),
+                        );
+                    });
+                });
+            ui.add_space(8.0);
         }
 
         // 1. Quick Convert Action Card
@@ -1518,23 +1601,31 @@ impl AllConvertApp {
                                 );
                             }
                             None => {
-                                ui.label(
-                                    RichText::new(tr(lang, "msg.ffmpeg_missing"))
-                                        .color(palette.warning),
-                                );
-                                if !self.is_downloading_ffmpeg
-                                    && ui.button(tr(lang, "btn.download_ffmpeg")).clicked()
-                                {
-                                    self.is_downloading_ffmpeg = true;
-                                    let slot = self.ffmpeg_downloading.clone();
-                                    std::thread::spawn(move || {
-                                        let res = FfmpegEngine::download_ffmpeg_to_tools();
-                                        if let Ok(mut s) = slot.lock() {
-                                            *s = Some(res);
-                                        }
+                                if self.is_downloading_ffmpeg {
+                                    let (pct, label) = self.ffmpeg_progress_label(lang);
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(label)
+                                                .size(12.5)
+                                                .color(palette.primary),
+                                        );
+                                        ui.add(
+                                            egui::ProgressBar::new(pct)
+                                                .desired_width(280.0)
+                                                .desired_height(16.0)
+                                                .show_percentage()
+                                                .fill(palette.primary),
+                                        );
                                     });
-                                } else if self.is_downloading_ffmpeg {
-                                    ui.spinner();
+                                } else {
+                                    ui.label(
+                                        RichText::new(tr(lang, "msg.ffmpeg_missing"))
+                                            .color(palette.warning),
+                                    );
+                                    if ui.button(tr(lang, "btn.download_ffmpeg")).clicked() {
+                                        let ctx_clone = ui.ctx().clone();
+                                        self.start_ffmpeg_download(ctx_clone);
+                                    }
                                 }
                             }
                         }

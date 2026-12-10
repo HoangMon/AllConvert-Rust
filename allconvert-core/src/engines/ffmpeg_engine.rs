@@ -275,43 +275,163 @@ impl FfmpegEngine {
         None
     }
 
-    /// 1-click FFmpeg installer via Windows PowerShell (downloads essentials zip to `%LOCALAPPDATA%\AllConvertRust\tools\ffmpeg.exe`).
+    /// 1-click FFmpeg installer with live streaming progress callback `(progress_0_to_1, detail_text)`.
     pub fn download_ffmpeg_to_tools() -> Result<PathBuf, String> {
+        Self::download_ffmpeg_with_progress(|_, _| {})
+    }
+
+    pub fn download_ffmpeg_with_progress(
+        on_progress: impl Fn(f32, String),
+    ) -> Result<PathBuf, String> {
         let tools_dir = SettingsStore::tools_dir();
         std::fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
         let dest_exe = tools_dir.join("ffmpeg.exe");
-        let zip_path = tools_dir.join("ffmpeg.zip");
-        let extract_dir = tools_dir.join("extract_tmp");
+        let run_id = uuid::Uuid::new_v4().simple().to_string();
+        let zip_path = tools_dir.join(format!("ffmpeg_{run_id}.zip"));
+        let extract_dir = tools_dir.join(format!("extract_{run_id}"));
+        let tmp_exe = tools_dir.join(format!("ffmpeg_{run_id}.exe.tmp"));
+
+        on_progress(0.01, "Connecting...".to_string());
 
         let ps_script = format!(
             "$ErrorActionPreference = 'Stop'; \
+             Add-Type -AssemblyName System.Net.Http; \
              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-             Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile '{}'; \
-             if (Test-Path '{}') {{ Remove-Item -Recurse -Force '{}' }}; \
-             Expand-Archive -Path '{}' -DestinationPath '{}' -Force; \
-             $ff = Get-ChildItem -Path '{}' -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1; \
-             if (-not $ff) {{ throw 'ffmpeg.exe not found in archive' }}; \
-             Copy-Item -Path $ff.FullName -Destination '{}' -Force; \
-             Remove-Item -Force '{}'; \
-             Remove-Item -Recurse -Force '{}'",
-            zip_path.display(),
-            extract_dir.display(),
-            extract_dir.display(),
-            zip_path.display(),
-            extract_dir.display(),
-            extract_dir.display(),
-            dest_exe.display(),
-            zip_path.display(),
-            extract_dir.display(),
+             $mirrors = @( \
+                 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip', \
+                 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip', \
+                 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip' \
+             ); \
+             $zip = '{zip}'; \
+             $ext = '{ext}'; \
+             $tmpExe = '{tmp_exe}'; \
+             $dest = '{dest}'; \
+             $handler = New-Object System.Net.Http.HttpClientHandler; \
+             $handler.AllowAutoRedirect = $true; \
+             $client = New-Object System.Net.Http.HttpClient($handler); \
+             $client.Timeout = [TimeSpan]::FromMinutes(15); \
+             $client.DefaultRequestHeaders.UserAgent.ParseAdd('AllConvert-Rust/1.0'); \
+             $round = 0; \
+             $installed = $false; \
+             try {{ \
+                 while (-not $installed) {{ \
+                     $round++; \
+                     for ($mi = 0; $mi -lt $mirrors.Length; $mi++) {{ \
+                         $url = $mirrors[$mi]; \
+                         $mLabel = ('Mirror ' + ($mi + 1) + '/' + $mirrors.Length + ' (#' + $round + ')'); \
+                         [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + '...')); \
+                         $resp = $null; \
+                         try {{ \
+                             $resp = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult(); \
+                             if (-not $resp.IsSuccessStatusCode) {{ \
+                                 [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + ' HTTP ' + [int]$resp.StatusCode + ' -> switching...')); \
+                                 $resp.Dispose(); \
+                                 Start-Sleep -Milliseconds 800; \
+                                 continue; \
+                             }} \
+                             $total = $resp.Content.Headers.ContentLength; \
+                             $inStream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult(); \
+                             $outStream = [System.IO.File]::Create($zip); \
+                             $buf = New-Object byte[] 65536; \
+                             $readTotal = [int64]0; \
+                             $lastEmit = [DateTime]::UtcNow.AddSeconds(-1); \
+                             try {{ \
+                                 while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {{ \
+                                     $outStream.Write($buf, 0, $n); \
+                                     $readTotal += $n; \
+                                     $now = [DateTime]::UtcNow; \
+                                     if (($now - $lastEmit).TotalMilliseconds -ge 150) {{ \
+                                         $lastEmit = $now; \
+                                         $dlMb = [math]::Round($readTotal / 1MB, 1); \
+                                         if ($total -and $total -gt 0) {{ \
+                                             $totMb = [math]::Round($total / 1MB, 1); \
+                                             $pct = [math]::Min(0.85, ($readTotal / [double]$total) * 0.85); \
+                                             [Console]::WriteLine(('PROGRESS|' + $pct.ToString('F3', [Globalization.CultureInfo]::InvariantCulture) + '|' + $mLabel + ' - ' + $dlMb + ' / ' + $totMb + ' MB')); \
+                                         }} else {{ \
+                                             [Console]::WriteLine(('PROGRESS|0.40|' + $mLabel + ' - ' + $dlMb + ' MB')); \
+                                         }} \
+                                     }} \
+                                 }} \
+                             }} finally {{ \
+                                 $outStream.Dispose(); \
+                                 $inStream.Dispose(); \
+                                 $resp.Dispose(); \
+                             }}; \
+                             [Console]::WriteLine('STAGE|0.88|EXTRACTING'); \
+                             if (Test-Path $ext) {{ Remove-Item -Recurse -Force $ext }}; \
+                             Expand-Archive -Path $zip -DestinationPath $ext -Force; \
+                             [Console]::WriteLine('STAGE|0.96|INSTALLING'); \
+                             $ff = Get-ChildItem -Path $ext -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1; \
+                             if (-not $ff) {{ throw 'ffmpeg.exe not found in archive' }}; \
+                             Copy-Item -Path $ff.FullName -Destination $tmpExe -Force; \
+                             Move-Item -Path $tmpExe -Destination $dest -Force; \
+                             [Console]::WriteLine('STAGE|1.00|DONE'); \
+                             $installed = $true; \
+                             break; \
+                         }} catch {{ \
+                             if ($resp) {{ $resp.Dispose() }}; \
+                             Remove-Item -Force $zip -ErrorAction SilentlyContinue; \
+                             Remove-Item -Force $tmpExe -ErrorAction SilentlyContinue; \
+                             Remove-Item -Recurse -Force $ext -ErrorAction SilentlyContinue; \
+                             [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + ' failed -> next mirror...')); \
+                             Start-Sleep -Milliseconds 1200; \
+                         }} \
+                     }} \
+                     if (-not $installed) {{ Start-Sleep -Seconds 2 }} \
+                 }} \
+             }} finally {{ \
+                 $client.Dispose(); \
+                 Remove-Item -Force $zip -ErrorAction SilentlyContinue; \
+                 Remove-Item -Force $tmpExe -ErrorAction SilentlyContinue; \
+                 Remove-Item -Recurse -Force $ext -ErrorAction SilentlyContinue; \
+             }}",
+            zip = zip_path.display().to_string().replace('\'', "''"),
+            ext = extract_dir.display().to_string().replace('\'', "''"),
+            tmp_exe = tmp_exe.display().to_string().replace('\'', "''"),
+            dest = dest_exe.display().to_string().replace('\'', "''"),
         );
 
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &ps_script,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let out = cmd.output().map_err(|e| e.to_string())?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start FFmpeg installer: {e}"))?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(rest) = line.strip_prefix("PROGRESS|") {
+                    let mut parts = rest.splitn(2, '|');
+                    if let (Some(p_str), Some(detail)) = (parts.next(), parts.next()) {
+                        if let Ok(p) = p_str.parse::<f32>() {
+                            on_progress(p.clamp(0.0, 0.99), detail.to_string());
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("STAGE|") {
+                    let mut parts = rest.splitn(2, '|');
+                    if let (Some(p_str), Some(stage)) = (parts.next(), parts.next()) {
+                        if let Ok(p) = p_str.parse::<f32>() {
+                            on_progress(p.clamp(0.0, 1.0), stage.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if out.status.success() && dest_exe.is_file() {
+            on_progress(1.0, "DONE".to_string());
             Ok(dest_exe)
         } else {
             let err = String::from_utf8_lossy(&out.stderr);

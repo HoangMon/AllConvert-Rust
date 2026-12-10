@@ -1,6 +1,5 @@
 /target/
 /release/
-/BENCHMARK.md
 *.pdb
 *.log
 .DS_Store

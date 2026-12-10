@@ -26,6 +26,22 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
     }))
 }
 
+fn show_error_dialog(title: &str, message: &str) {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let mut t: Vec<u16> = OsStr::new(title).encode_wide().collect();
+        t.push(0);
+        let mut m: Vec<u16> = OsStr::new(message).encode_wide().collect();
+        m.push(0);
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
 fn parse_cli() -> StartupLaunch {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut launch = StartupLaunch {
@@ -64,8 +80,7 @@ fn parse_cli() -> StartupLaunch {
     launch
 }
 
-fn main() -> eframe::Result<()> {
-    let launch = parse_cli();
+fn build_native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("AllConvert Rust")
         .with_inner_size([1020.0, 640.0])
@@ -76,18 +91,85 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
-    let native_options = eframe::NativeOptions {
+    let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+    wgpu_setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12
+        | eframe::wgpu::Backends::VULKAN
+        | eframe::wgpu::Backends::GL;
+    wgpu_setup.instance_descriptor.flags =
+        eframe::wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+    wgpu_setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        // Rank adapters: Hardware/Virtual GPU first, then Microsoft Basic Render Driver (CPU WARP)
+        let mut candidates: Vec<&eframe::wgpu::Adapter> = adapters
+            .iter()
+            .filter(|a| surface.map(|s| a.is_surface_supported(s)).unwrap_or(true))
+            .collect();
+        if candidates.is_empty() {
+            candidates = adapters.iter().collect();
+        }
+        candidates.sort_by_key(|a| match a.get_info().device_type {
+            eframe::wgpu::DeviceType::DiscreteGpu => 0,
+            eframe::wgpu::DeviceType::IntegratedGpu => 1,
+            eframe::wgpu::DeviceType::VirtualGpu => 2,
+            eframe::wgpu::DeviceType::Cpu => 3,
+            eframe::wgpu::DeviceType::Other => 4,
+        });
+        candidates
+            .first()
+            .copied()
+            .cloned()
+            .ok_or_else(|| "No DX12 / Vulkan / WARP graphics adapter available".to_string())
+    }));
+
+    eframe::NativeOptions {
         viewport,
+        renderer,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
+            ..Default::default()
+        },
         depth_buffer: 0,
         stencil_buffer: 0,
         multisampling: 0,
         persist_window: false,
         ..Default::default()
-    };
+    }
+}
 
-    eframe::run_native(
+fn main() {
+    // Log and display any unexpected panic instead of exiting silently
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("AllConvert Rust encountered an unexpected error:\n\n{info}");
+        let log_path = allconvert_core::settings::SettingsStore::app_data_dir().join("crash.log");
+        if let Some(p) = log_path.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let _ = std::fs::write(&log_path, &msg);
+        show_error_dialog("AllConvert Rust - Error", &msg);
+    }));
+
+    // 1. Try fast native OpenGL (`glow`) first (best startup speed & ~5 MB background RAM)
+    let launch_gl = parse_cli();
+    let glow_res = eframe::run_native(
         "AllConvert Rust",
-        native_options,
-        Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch)))),
-    )
+        build_native_options(eframe::Renderer::Glow),
+        Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_gl)))),
+    );
+
+    if let Err(glow_err) = glow_res {
+        // 2. Automatic fallback to `wgpu` (DirectX 12 / DirectX 11 / Microsoft WARP software renderer)
+        //    so Windows 10/11 VMs (VMware, VirtualBox, Hyper-V, RDP) always launch cleanly!
+        let launch_wgpu = parse_cli();
+        let wgpu_res = eframe::run_native(
+            "AllConvert Rust",
+            build_native_options(eframe::Renderer::Wgpu),
+            Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_wgpu)))),
+        );
+
+        if let Err(wgpu_err) = wgpu_res {
+            let msg = format!(
+                "Failed to initialize graphics backend.\n\nOpenGL (glow): {glow_err}\nDirectX/WGPU: {wgpu_err}"
+            );
+            show_error_dialog("AllConvert Rust - Graphics Error", &msg);
+        }
+    }
 }
