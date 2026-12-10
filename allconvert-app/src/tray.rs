@@ -8,6 +8,29 @@ pub enum TrayEvent {
     Exit,
 }
 
+/// Directly restores and focuses the main `AllConvert Rust` window at the Win32 level.
+/// Required because `winit` pauses `egui::update()` while a window is hidden (`Visible(false)`).
+pub fn restore_main_window_win32() {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        };
+        let mut title: Vec<u16> = OsStr::new("AllConvert Rust").encode_wide().collect();
+        title.push(0);
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
 /// Native Windows System Tray (`Shell_NotifyIconW`) with a fixed `NIF_GUID` and
 /// synchronous `NIM_DELETE` on shutdown so there is strictly at most ONE tray icon.
 pub struct SystemTray {
@@ -129,6 +152,12 @@ mod win32_tray {
             if let Ok(mut q) = shared.events.lock() {
                 q.push(ev);
             }
+            if matches!(
+                ev,
+                TrayEvent::OpenMain | TrayEvent::OpenWheel | TrayEvent::OpenSettings
+            ) {
+                super::restore_main_window_win32();
+            }
             shared.ctx.request_repaint();
         }
     }
@@ -201,7 +230,10 @@ mod win32_tray {
             CMD_OPEN => push_event(TrayEvent::OpenMain),
             CMD_WHEEL => push_event(TrayEvent::OpenWheel),
             CMD_SETTINGS => push_event(TrayEvent::OpenSettings),
-            CMD_EXIT => push_event(TrayEvent::Exit),
+            CMD_EXIT => {
+                remove_tray_icon(hwnd);
+                std::process::exit(0);
+            }
             _ => {}
         }
     }

@@ -46,8 +46,12 @@ impl SingleInstanceGuard {
                                 if let Ok(msg) =
                                     serde_json::from_str::<IpcLaunchPayload>(line.trim())
                                 {
+                                    let should_wake = msg.mode != "startup";
                                     if let Ok(mut q) = inc_clone.lock() {
                                         q.push(msg);
+                                    }
+                                    if should_wake {
+                                        crate::tray::restore_main_window_win32();
                                     }
                                     if let Ok(guard) = ctx_clone.lock() {
                                         if let Some(ctx) = guard.as_ref() {
