@@ -37,11 +37,11 @@ impl ThemePalette {
     /// Exact tokens from `design-system/allconvert/MASTER.md` (WCAG AA >= 4.5:1).
     pub fn light() -> Self {
         Self {
-            surface_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
+            surface_bg: Color32::from_rgb(0xF1, 0xF5, 0xF9),
             card_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            subtle_bg: Color32::from_rgb(0xF1, 0xF5, 0xFD),
-            border_light: Color32::from_rgb(0xDC, 0xE6, 0xF7),
-            border_strong: Color32::from_rgb(0x94, 0xA3, 0xB8),
+            subtle_bg: Color32::from_rgb(0xE8, 0xEE, 0xF5),
+            border_light: Color32::from_rgb(0xCB, 0xD5, 0xE1),
+            border_strong: Color32::from_rgb(0x64, 0x74, 0x8B),
             primary: Color32::from_rgb(0x25, 0x63, 0xEB),
             primary_hover: Color32::from_rgb(0x1D, 0x4E, 0xD8),
             primary_soft: Color32::from_rgb(0xEF, 0xF6, 0xFF),
@@ -217,10 +217,13 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) -> ThemePalette {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
 
-    visuals.widgets.active.bg_fill = p.primary;
-    visuals.widgets.active.weak_bg_fill = p.primary;
+    // NOTE: egui uses `widgets.active.fg_stroke.color` for `RichText::strong()`!
+    // Must use `p.text_primary` (dark navy in Light Mode, near-white in Dark Mode) so
+    // `.strong()` headings are never white-on-white in Light Mode.
+    visuals.widgets.active.bg_fill = p.primary_soft;
+    visuals.widgets.active.weak_bg_fill = p.primary_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.primary_hover);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.open.bg_fill = p.subtle_bg;
@@ -231,9 +234,14 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) -> ThemePalette {
     visuals.selection.bg_fill = p.primary;
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
-    ctx.set_visuals(visuals);
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
 
     let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.interact_size.y = 32.0;

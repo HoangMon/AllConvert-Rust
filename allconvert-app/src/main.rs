@@ -81,8 +81,11 @@ fn build_native_options(
         .with_title("AllConvert Rust")
         .with_inner_size([1020.0, 640.0])
         .with_min_inner_size([780.0, 520.0])
-        .with_visible(!start_hidden)
         .with_drag_and_drop(true);
+    if start_hidden {
+        // Start parked off-screen so winit keeps pumping global Ctrl+Drag Radial Wheel events
+        viewport = viewport.with_position([-32_000.0, -32_000.0]).with_taskbar(false);
+    }
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);

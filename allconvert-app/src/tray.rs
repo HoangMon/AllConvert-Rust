@@ -8,21 +8,86 @@ pub enum TrayEvent {
     Exit,
 }
 
-/// Directly restores and focuses the main `AllConvert Rust` window at the Win32 level.
-/// Required because `winit` pauses `egui::update()` while a window is hidden (`Visible(false)`).
+#[cfg(windows)]
+static SAVED_WINDOW_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// Parks the main window off-screen with `WS_EX_TOOLWINDOW` (invisible on screen, Taskbar, and Alt+Tab)
+/// while keeping `WS_VISIBLE` intact so `winit`/`eframe` continues pumping `Ctrl+Drag` Radial Wheel events.
+pub fn hide_main_window_to_tray_win32() {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowLongW, GetWindowRect, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
+        };
+        let mut title: Vec<u16> = OsStr::new("AllConvert Rust").encode_wide().collect();
+        title.push(0);
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if hwnd.is_null() {
+                return;
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 && rc.left > -10_000 && rc.top > -10_000 {
+                if let Ok(mut saved) = SAVED_WINDOW_POS.lock() {
+                    *saved = Some((rc.left, rc.top));
+                }
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let hidden_ex = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+            SetWindowLongW(hwnd, GWL_EXSTYLE, hidden_ex as i32);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                -32_000,
+                -32_000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Directly restores and focuses the main `AllConvert Rust` window from System Tray at the Win32 level.
 pub fn restore_main_window_win32() {
     #[cfg(windows)]
     {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+            FindWindowW, GetWindowLongW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+            ShowWindow, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SW_RESTORE, SW_SHOW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         };
         let mut title: Vec<u16> = OsStr::new("AllConvert Rust").encode_wide().collect();
         title.push(0);
         unsafe {
             let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
             if !hwnd.is_null() {
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                let visible_ex = (ex & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
+                SetWindowLongW(hwnd, GWL_EXSTYLE, visible_ex as i32);
+
+                let (rx, ry) = SAVED_WINDOW_POS
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .unwrap_or((180, 100));
+
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    rx,
+                    ry,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
                 ShowWindow(hwnd, SW_SHOW);
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);

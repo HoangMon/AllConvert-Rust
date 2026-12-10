@@ -4,6 +4,7 @@ use egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, Vec2};
 
 pub struct DonutWheelOutput {
     pub hovered_slice: Option<DonutSlice>,
+    pub hovered_hub: bool,
     pub clicked_slice: Option<DonutSlice>,
     pub clicked_idx: Option<usize>,
     pub wheel_flipped: bool,
@@ -29,6 +30,13 @@ pub fn show_donut_wheel_ex(
     let slice_count = face.slices.len();
 
     let pointer_pos = external_pointer.or_else(|| ui.input(|i| i.pointer.hover_pos()));
+    let hovered_hub = pointer_pos
+        .map(|pos| {
+            let dx = pos.x - center.x;
+            let dy = pos.y - center.y;
+            (dx * dx + dy * dy).sqrt() < inner_r
+        })
+        .unwrap_or(false);
     let hovered_idx = pointer_pos.and_then(|pos| {
         if rect.expand(16.0).contains(pos) {
             DonutGeometry::hit_test(
@@ -134,29 +142,37 @@ pub fn show_donut_wheel_ex(
     }
 
     let hub_r = inner_r - 5.0;
-    painter.circle(
-        center,
-        hub_r,
-        palette.donut_hub_bg,
-        Stroke::new(1.5_f32, palette.border_light),
-    );
+    let hub_stroke = if hovered_hub && progress_ratio.is_none() && external_pointer.is_some() {
+        Stroke::new(2.0_f32, palette.danger)
+    } else {
+        Stroke::new(1.5_f32, palette.border_light)
+    };
+    painter.circle(center, hub_r, palette.donut_hub_bg, hub_stroke);
 
     if let Some(p) = progress_ratio {
-        if p > 0.001 {
-            let segs = 40usize;
-            let end_angle =
-                -std::f32::consts::FRAC_PI_2 + p.clamp(0.0, 1.0) * std::f32::consts::TAU;
+        let clamped = p.clamp(0.0, 1.0);
+        let ring_r = hub_r - 4.5;
+        // Background circular track
+        painter.circle_stroke(center, ring_r, Stroke::new(4.5_f32, palette.border_light));
+
+        if clamped > 0.001 {
+            let segs = 56usize;
+            let sweep = clamped * std::f32::consts::TAU;
             let mut arc_pts = Vec::with_capacity(segs + 1);
             for i in 0..=segs {
                 let t = i as f32 / segs as f32;
-                let a = -std::f32::consts::FRAC_PI_2
-                    + t * (end_angle + std::f32::consts::FRAC_PI_2);
+                let a = -std::f32::consts::FRAC_PI_2 + t * sweep;
                 arc_pts.push(Pos2::new(
-                    center.x + a.cos() * (hub_r - 2.0),
-                    center.y + a.sin() * (hub_r - 2.0),
+                    center.x + a.cos() * ring_r,
+                    center.y + a.sin() * ring_r,
                 ));
             }
-            painter.add(Shape::line(arc_pts, Stroke::new(3.0_f32, palette.primary)));
+            let ring_color = if clamped >= 0.999 {
+                palette.success
+            } else {
+                palette.primary
+            };
+            painter.add(Shape::line(arc_pts, Stroke::new(4.5_f32, ring_color)));
         }
     }
 
@@ -208,6 +224,7 @@ pub fn show_donut_wheel_ex(
 
     DonutWheelOutput {
         hovered_slice,
+        hovered_hub,
         clicked_slice,
         clicked_idx,
         wheel_flipped,

@@ -2,7 +2,7 @@
 
 **System Under Test:** `AllConvert-Rust v1.0.0` (`allconvert-core` + `release/AllConvert-Rust.exe`)  
 **Automated Test Suite:** `allconvert-core/tests/functional_50_suite.rs` (`TC-01..TC-48`) + End-to-End Release `.exe` Verification (`TC-49..TC-50`)  
-**Execution Date:** December 9, 2026  
+**Execution Date:** December 10, 2026  
 
 ---
 
@@ -20,8 +20,8 @@
 | **8. End-to-End Release `.exe` Verification** | `TC-49` → `TC-50` | 2 | 2 | 0 | **100%** |
 | **TOTAL** | **`TC-01` → `TC-50`** | **50** | **50** | **0** | **100%** |
 
-- **Automated Integration Suite (`cargo test --test functional_50_suite`):** `48 passed; 0 failed` in `0.82s`.
-- **End-to-End Release `.exe` Verification:** `TC-49` (`Startup = 118 ms`, `WorkingSet = 7.2 MB`, `Alive = True`), `TC-50` (`PNG → WEBP` completed in `224 ms`, valid lossy output on disk).
+- **Automated Integration Suite (`cargo test --test functional_50_suite`):** `48 passed; 0 failed` in `0.75s` (plus `10/10` core unit tests passed).
+- **End-to-End Release `.exe` Verification:** `TC-49` (`Startup = 32 ms`, `WorkingSet = 5.1 MB`, `Alive = True`), `TC-50` (`PNG 2400×1600 → WEBP` completed in `432 ms`, `178.5 KB` valid lossy output on disk).
 - **Overall Assessment:** **PASSED (50/50 — 100%)** — Ready for production deployment on Windows x64.
 
 ---
@@ -115,8 +115,8 @@
 
 | Test ID | Test Scenario | Input / Precondition | Expected Result | Actual Result | Status |
 |---|---|---|---|---|---|
-| `TC-49` | Release `AllConvert-Rust.exe` launch & RAM trim | Direct launch of `release/AllConvert-Rust.exe` | Window opens `< 200 ms`, stays alive, `WorkingSet < 20 MB` | `Alive=True`, `Startup=118 ms`, `WorkingSet=7.2 MB` | **PASS** |
-| `TC-50` | Real CLI conversion `--convert "To Webp"` | `800×600` PNG via `.exe` CLI | Generates valid `tc50.webp` on disk `< 2s` | Completed in `224 ms`, output `tc50.webp` (`0.9 KB`) | **PASS** |
+| `TC-49` | Release `AllConvert-Rust.exe` launch & RAM trim | Direct launch of `release/AllConvert-Rust.exe` | Window opens `< 200 ms`, stays alive, `WorkingSet < 20 MB` | `Alive=True`, `Startup=32 ms`, `WorkingSet=5.1 MB` | **PASS** |
+| `TC-50` | Real CLI conversion `--convert "To Webp"` | `2400×1600` PNG via `.exe` CLI | Generates valid `.webp` on disk `< 2s` | Completed in `432 ms`, output `178.5 KB` | **PASS** |
 
 ---
 

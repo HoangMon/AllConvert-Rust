@@ -47,76 +47,117 @@ impl WindowsIntegration {
         }
     }
 
-    /// Installs zero-admin Windows Explorer context menu under `HKCU\Software\Classes\SystemFileAssociations`.
+    /// Installs zero-admin Windows Explorer context menus **per file extension** under
+    /// `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\AllConvertRust`,
+    /// showing ONLY presets that support the right-clicked file type.
     pub fn install_context_menu(presets: &[ConversionPreset]) -> Result<(), String> {
         #[cfg(windows)]
         {
+            use std::collections::BTreeSet;
+
+            // Remove any previous registrations (including legacy `*` key) first
+            let _ = Self::uninstall_context_menu();
+
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let exe_str = exe.display().to_string();
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-            // Register under `*` (all files) for instant Radial Wheel & Quick Convert
-            let base = format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}");
-            let (root_key, _) = hkcu.create_subkey(&base).map_err(|e| e.to_string())?;
-            root_key
-                .set_value("MUIVerb", &"AllConvert Rust")
-                .map_err(|e| e.to_string())?;
-            root_key
-                .set_value("Icon", &exe_str)
-                .map_err(|e| e.to_string())?;
-            root_key
-                .set_value("SubCommands", &"")
-                .map_err(|e| e.to_string())?;
-            root_key
-                .set_value("MultiSelectModel", &"Player")
-                .map_err(|e| e.to_string())?;
-
-            let (shell_sub, _) = root_key.create_subkey("shell").map_err(|e| e.to_string())?;
-
-            // 1. Radial Wheel entry
-            let (wheel_k, _) = shell_sub
-                .create_subkey("00_wheel")
-                .map_err(|e| e.to_string())?;
-            wheel_k
-                .set_value("MUIVerb", &"Quick Radial Wheel...")
-                .map_err(|e| e.to_string())?;
-            wheel_k
-                .set_value("Icon", &exe_str)
-                .map_err(|e| e.to_string())?;
-            let (wheel_cmd, _) = wheel_k.create_subkey("command").map_err(|e| e.to_string())?;
-            wheel_cmd
-                .set_value("", &format!("\"{exe_str}\" --wheel \"%1\""))
-                .map_err(|e| e.to_string())?;
-
-            // 2. Top presets (up to 12 for crisp Explorer menu)
-            for (idx, preset) in presets.iter().take(12).enumerate() {
-                let sub_name = format!("{:02}_preset", idx + 1);
-                let (pk, _) = shell_sub
-                    .create_subkey(&sub_name)
-                    .map_err(|e| e.to_string())?;
-                pk.set_value("MUIVerb", &preset.full_name)
-                    .map_err(|e| e.to_string())?;
-                let (pcmd, _) = pk.create_subkey("command").map_err(|e| e.to_string())?;
-                pcmd.set_value(
-                    "",
-                    &format!(
-                        "\"{exe_str}\" --convert \"{}\" \"%1\"",
-                        preset.full_name.replace('"', "")
-                    ),
-                )
-                .map_err(|e| e.to_string())?;
+            // Gather all unique extensions declared across all presets
+            let mut extensions = BTreeSet::new();
+            for p in presets {
+                for ext in &p.input_types {
+                    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                    if !clean.is_empty() {
+                        extensions.insert(clean);
+                    }
+                }
             }
 
-            // 3. Settings entry
-            let (set_k, _) = shell_sub
-                .create_subkey("99_settings")
+            let mut registered_list: Vec<String> = Vec::new();
+
+            for ext in &extensions {
+                let matching: Vec<&ConversionPreset> = presets
+                    .iter()
+                    .filter(|p| p.supports_extension(ext))
+                    .collect();
+                if matching.is_empty() {
+                    continue;
+                }
+
+                let base = format!(
+                    r"Software\Classes\SystemFileAssociations\.{ext}\shell\{SHELL_KEY_NAME}"
+                );
+                let (root_key, _) = hkcu.create_subkey(&base).map_err(|e| e.to_string())?;
+                root_key
+                    .set_value("MUIVerb", &"AllConvert Rust")
+                    .map_err(|e| e.to_string())?;
+                root_key
+                    .set_value("Icon", &exe_str)
+                    .map_err(|e| e.to_string())?;
+                root_key
+                    .set_value("SubCommands", &"")
+                    .map_err(|e| e.to_string())?;
+                root_key
+                    .set_value("MultiSelectModel", &"Player")
+                    .map_err(|e| e.to_string())?;
+
+                let (shell_sub, _) = root_key.create_subkey("shell").map_err(|e| e.to_string())?;
+
+                // 1. Radial Wheel entry
+                let (wheel_k, _) = shell_sub
+                    .create_subkey("00_wheel")
+                    .map_err(|e| e.to_string())?;
+                wheel_k
+                    .set_value("MUIVerb", &"Quick Radial Wheel...")
+                    .map_err(|e| e.to_string())?;
+                wheel_k
+                    .set_value("Icon", &exe_str)
+                    .map_err(|e| e.to_string())?;
+                let (wheel_cmd, _) = wheel_k.create_subkey("command").map_err(|e| e.to_string())?;
+                wheel_cmd
+                    .set_value("", &format!("\"{exe_str}\" --wheel \"%1\""))
+                    .map_err(|e| e.to_string())?;
+
+                // 2. ONLY presets matching this file extension (up to 14 per Explorer limit)
+                for (idx, preset) in matching.iter().take(14).enumerate() {
+                    let sub_name = format!("{:02}_preset", idx + 1);
+                    let (pk, _) = shell_sub
+                        .create_subkey(&sub_name)
+                        .map_err(|e| e.to_string())?;
+                    pk.set_value("MUIVerb", &preset.full_name)
+                        .map_err(|e| e.to_string())?;
+                    let (pcmd, _) = pk.create_subkey("command").map_err(|e| e.to_string())?;
+                    pcmd.set_value(
+                        "",
+                        &format!(
+                            "\"{exe_str}\" --convert \"{}\" \"%1\"",
+                            preset.full_name.replace('"', "")
+                        ),
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+
+                // 3. Settings entry
+                let (set_k, _) = shell_sub
+                    .create_subkey("99_settings")
+                    .map_err(|e| e.to_string())?;
+                set_k
+                    .set_value("MUIVerb", &"Settings...")
+                    .map_err(|e| e.to_string())?;
+                let (set_cmd, _) = set_k.create_subkey("command").map_err(|e| e.to_string())?;
+                set_cmd
+                    .set_value("", &format!("\"{exe_str}\" --settings"))
+                    .map_err(|e| e.to_string())?;
+
+                registered_list.push(ext.clone());
+            }
+
+            // Record registered extensions so uninstall & status check are fast and exact
+            let (meta_key, _) = hkcu
+                .create_subkey(r"Software\AllConvertRust")
                 .map_err(|e| e.to_string())?;
-            set_k
-                .set_value("MUIVerb", &"Settings...")
-                .map_err(|e| e.to_string())?;
-            let (set_cmd, _) = set_k.create_subkey("command").map_err(|e| e.to_string())?;
-            set_cmd
-                .set_value("", &format!("\"{exe_str}\" --settings"))
+            meta_key
+                .set_value("RegisteredExtensions", &registered_list.join(","))
                 .map_err(|e| e.to_string())?;
 
             return Ok(());
@@ -132,8 +173,30 @@ impl WindowsIntegration {
         #[cfg(windows)]
         {
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-            let base = format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}");
-            let _ = hkcu.delete_subkey_all(&base);
+            // Clean legacy wildcard `*` key if present
+            let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}"));
+
+            // Clean all recorded per-extension SystemFileAssociations keys
+            if let Ok(meta) = hkcu.open_subkey(r"Software\AllConvertRust") {
+                if let Ok(csv) = meta.get_value::<String, _>("RegisteredExtensions") {
+                    for ext in csv.split(',').filter(|s| !s.is_empty()) {
+                        let key = format!(
+                            r"Software\Classes\SystemFileAssociations\.{ext}\shell\{SHELL_KEY_NAME}"
+                        );
+                        let _ = hkcu.delete_subkey_all(&key);
+                    }
+                }
+            }
+            // Also scan SystemFileAssociations in case any orphaned key remains
+            if let Ok(sfa) = hkcu.open_subkey(r"Software\Classes\SystemFileAssociations") {
+                for name in sfa.enum_keys().flatten() {
+                    let key = format!(
+                        r"Software\Classes\SystemFileAssociations\{name}\shell\{SHELL_KEY_NAME}"
+                    );
+                    let _ = hkcu.delete_subkey_all(&key);
+                }
+            }
+            let _ = hkcu.delete_subkey_all(r"Software\AllConvertRust");
         }
         Ok(())
     }
@@ -142,8 +205,15 @@ impl WindowsIntegration {
         #[cfg(windows)]
         {
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-            let base = format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}");
-            return hkcu.open_subkey(&base).is_ok();
+            if let Ok(meta) = hkcu.open_subkey(r"Software\AllConvertRust") {
+                if let Ok(csv) = meta.get_value::<String, _>("RegisteredExtensions") {
+                    if !csv.trim().is_empty() {
+                        return true;
+                    }
+                }
+            }
+            let legacy = format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}");
+            return hkcu.open_subkey(&legacy).is_ok();
         }
         #[cfg(not(windows))]
         false

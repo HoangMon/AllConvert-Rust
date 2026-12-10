@@ -3,7 +3,7 @@ use crate::global_drag::{GlobalDragEvent, GlobalDragWatcher};
 use crate::issue_reporter::{self, FreezeWatchdog};
 use crate::single_instance::SingleInstanceGuard;
 use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
-use crate::tray::{SystemTray, TrayEvent};
+use crate::tray::{self, SystemTray, TrayEvent};
 use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
 use allconvert_core::engines::ffmpeg_engine::FfmpegEngine;
 use allconvert_core::engines::pdf_engine::PdfEngine;
@@ -70,7 +70,11 @@ struct FloatingWheelState {
     face_idx: usize,
     hovered_files: Vec<PathBuf>,
     last_hovered_slice: Option<DonutSlice>,
+    hovered_hub: bool,
     released_at: Option<std::time::Instant>,
+    active_job_ids: Vec<String>,
+    active_target_label: String,
+    completed_at: Option<std::time::Instant>,
 }
 
 pub struct AllConvertApp {
@@ -376,7 +380,11 @@ impl AllConvertApp {
                         face_idx: 0,
                         hovered_files: Vec::new(),
                         last_hovered_slice: None,
+                        hovered_hub: false,
                         released_at: None,
+                        active_job_ids: Vec::new(),
+                        active_target_label: String::new(),
+                        completed_at: None,
                     });
                     self.drag_watcher.set_overlay_open(true);
                 }
@@ -512,12 +520,60 @@ impl AllConvertApp {
             return;
         };
 
+        let lang = self.lang();
         let mut should_close = false;
-        let mut enqueue_req: Option<(Vec<PathBuf>, ConversionPreset)> = None;
+        let mut enqueue_req: Option<(Vec<PathBuf>, ConversionPreset, String)> = None;
 
-        // Auto-close shortly after mouse release if Windows didn't deliver a file drop
-        if let Some(ov) = &self.floating_overlay {
-            if let Some(t) = ov.released_at {
+        // Compute live conversion progress for jobs started from this floating radial wheel
+        let mut overlay_progress: Option<f32> = None;
+        let mut overlay_status_title: Option<String> = None;
+        let mut overlay_status_sub: Option<String> = None;
+
+        if let Some(ov) = &mut self.floating_overlay {
+            if !ov.active_job_ids.is_empty() {
+                let snap = self.manager.snapshot_jobs();
+                let tracked: Vec<_> = snap
+                    .iter()
+                    .filter(|j| ov.active_job_ids.iter().any(|id| id == &j.id))
+                    .collect();
+
+                if !tracked.is_empty() {
+                    let total = tracked.len();
+                    let done_cnt = tracked
+                        .iter()
+                        .filter(|j| {
+                            matches!(
+                                j.status,
+                                JobStatus::Completed | JobStatus::Failed | JobStatus::Canceled
+                            )
+                        })
+                        .count();
+                    let sum_p: f32 = tracked.iter().map(|j| j.progress).sum();
+                    let avg_p = (sum_p / total as f32).clamp(0.0, 1.0);
+                    overlay_progress = Some(avg_p);
+
+                    let pct_int = (avg_p * 100.0).round() as u32;
+                    if done_cnt == total {
+                        let any_fail = tracked.iter().any(|j| j.status == JobStatus::Failed);
+                        overlay_status_title = Some(if any_fail {
+                            "Error".to_string()
+                        } else {
+                            "100%".to_string()
+                        });
+                        overlay_status_sub = Some(format!("{done_cnt}/{total} {}", ov.active_target_label));
+                        let finished_at = *ov
+                            .completed_at
+                            .get_or_insert_with(std::time::Instant::now);
+                        if finished_at.elapsed() >= std::time::Duration::from_millis(900) {
+                            should_close = true;
+                        }
+                    } else {
+                        overlay_status_title = Some(format!("{pct_int}%"));
+                        overlay_status_sub = Some(format!("{done_cnt}/{total} {}", ov.active_target_label));
+                    }
+                }
+            } else if let Some(t) = ov.released_at {
+                // Auto-close shortly after mouse release if Windows didn't deliver a file drop
                 if t.elapsed() >= std::time::Duration::from_millis(220) {
                     should_close = true;
                 }
@@ -598,7 +654,15 @@ impl AllConvertApp {
                             let face_count = faces.len().max(1);
                             let face = &faces[ov.face_idx % face_count];
 
-                            let center_title = if ov.hovered_files.is_empty() {
+                            let center_title = if let Some(ref st) = overlay_status_title {
+                                st.clone()
+                            } else if ov.hovered_hub && ov.active_job_ids.is_empty() {
+                                if lang == Lang::Vi {
+                                    "Hủy".to_string()
+                                } else {
+                                    "Cancel".to_string()
+                                }
+                            } else if ov.hovered_files.is_empty() {
                                 ov.category.badge_label().to_string()
                             } else {
                                 let ext = ov.hovered_files[0]
@@ -607,52 +671,80 @@ impl AllConvertApp {
                                     .unwrap_or_else(|| ov.category.badge_label().to_string());
                                 format!("{} {}", ov.hovered_files.len(), ext)
                             };
+                            let center_sub = if let Some(ref sub) = overlay_status_sub {
+                                sub.as_str()
+                            } else if ov.hovered_hub && ov.active_job_ids.is_empty() {
+                                if lang == Lang::Vi {
+                                    "Thả để hủy"
+                                } else {
+                                    "Drop to cancel"
+                                }
+                            } else {
+                                &face.title
+                            };
 
                             let out = show_donut_wheel_ex(
                                 ui,
                                 palette,
                                 face,
                                 &center_title,
-                                &face.title,
+                                center_sub,
                                 160.0,
-                                None,
+                                overlay_progress,
                                 external_pointer,
                             );
 
-                            if out.wheel_flipped {
-                                ov.face_idx = (ov.face_idx + 1) % face_count;
-                            }
-                            if out.hovered_slice.is_some() {
+                            if ov.active_job_ids.is_empty() {
+                                if out.wheel_flipped {
+                                    ov.face_idx = (ov.face_idx + 1) % face_count;
+                                }
+                                // Always sync hovered slice (becomes None when entering center hub -> cancels drop!)
                                 ov.last_hovered_slice = out.hovered_slice;
+                                ov.hovered_hub = out.hovered_hub;
                             }
 
                             if let Some(clicked) = out.clicked_slice {
-                                if !ov.hovered_files.is_empty() {
-                                    enqueue_req = Some((ov.hovered_files.clone(), clicked.preset));
-                                    should_close = true;
+                                if !ov.hovered_files.is_empty() && ov.active_job_ids.is_empty() {
+                                    enqueue_req = Some((
+                                        ov.hovered_files.clone(),
+                                        clicked.preset,
+                                        clicked.label,
+                                    ));
                                 }
                             }
                         }
                     });
 
-                // File dropped onto the floating radial wheel!
+                // File dropped onto the floating radial wheel! Keep wheel open to display circular progress ring.
                 if !dropped_paths.is_empty() {
                     if let Some(ov) = &self.floating_overlay {
                         if let Some(slice) = &ov.last_hovered_slice {
-                            enqueue_req = Some((dropped_paths, slice.preset.clone()));
+                            enqueue_req = Some((
+                                dropped_paths,
+                                slice.preset.clone(),
+                                slice.label.clone(),
+                            ));
+                        } else {
+                            should_close = true;
                         }
                     }
-                    should_close = true;
                 }
 
                 v_ctx.request_repaint_after(std::time::Duration::from_millis(25));
             });
         }
 
-        if let Some((files, preset)) = enqueue_req {
+        if let Some((files, preset, label)) = enqueue_req {
             self.donut_category = DonutProfileSelector::dominant_category(&files);
-            self.manager
-                .enqueue_batch(files, preset, self.settings.clone());
+            let ids = self
+                .manager
+                .enqueue_batch_returning_ids(files, preset, self.settings.clone());
+            if let Some(ov) = &mut self.floating_overlay {
+                ov.active_job_ids = ids;
+                ov.active_target_label = label;
+                ov.released_at = None;
+                ov.completed_at = None;
+            }
         }
 
         if should_close {
@@ -696,14 +788,15 @@ impl eframe::App for AllConvertApp {
         self.poll_ipc_events(ctx);
         self.render_floating_wheel_overlay(ctx, &palette);
 
-        // When minimized-to-tray mode is enabled, clicking X hides cleanly to System Tray
+        // When minimized-to-tray mode is enabled, clicking X parks the window cleanly in System Tray
+        // (off-screen + WS_EX_TOOLWINDOW) so global Ctrl+Drag Radial Wheel keeps working seamlessly!
         if ctx.input(|i| i.viewport().close_requested())
             && self.settings.start_minimized_to_tray
             && !self.allow_true_close
         {
             self.window_visible = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            tray::hide_main_window_to_tray_win32();
             GlobalDragWatcher::trim_working_set();
         }
 
@@ -740,7 +833,7 @@ impl eframe::App for AllConvertApp {
                                 self.auto_close_mode = None;
                                 self.all_done_since = None;
                                 self.window_visible = false;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                tray::hide_main_window_to_tray_win32();
                                 GlobalDragWatcher::trim_working_set();
                             }
                         }
@@ -2659,7 +2752,12 @@ impl AllConvertApp {
                 .stroke(Stroke::new(1.0_f32, palette.border_light))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(tr(lang, "help.shortcuts")).size(15.0).strong());
+                    ui.label(
+                        RichText::new(tr(lang, "help.shortcuts"))
+                            .size(15.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
                     ui.add_space(6.0);
                     for (k, desc_key) in [
                         ("Ctrl + O", "help.sc.open"),
@@ -2673,12 +2771,20 @@ impl AllConvertApp {
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(k).monospace().strong().color(palette.primary));
-                            ui.label(format!("— {}", tr(lang, desc_key)));
+                            ui.label(
+                                RichText::new(format!("— {}", tr(lang, desc_key)))
+                                    .color(palette.text_secondary),
+                            );
                         });
                     }
 
                     ui.add_space(14.0);
-                    ui.label(RichText::new(tr(lang, "help.templates")).size(15.0).strong());
+                    ui.label(
+                        RichText::new(tr(lang, "help.templates"))
+                            .size(15.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
                     ui.add_space(6.0);
                     for (tok, desc_key) in [
                         ("(p)", "help.tpl.p"),
@@ -2697,7 +2803,10 @@ impl AllConvertApp {
                                     .strong()
                                     .color(palette.accent_banner_fg),
                             );
-                            ui.label(format!("— {}", tr(lang, desc_key)));
+                            ui.label(
+                                RichText::new(format!("— {}", tr(lang, desc_key)))
+                                    .color(palette.text_secondary),
+                            );
                         });
                     }
                 });

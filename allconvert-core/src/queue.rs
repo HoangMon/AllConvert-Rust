@@ -101,8 +101,17 @@ impl ConversionManager {
         preset: ConversionPreset,
         settings: AppSettings,
     ) {
+        let _ = self.enqueue_batch_returning_ids(files, preset, settings);
+    }
+
+    pub fn enqueue_batch_returning_ids(
+        &self,
+        files: Vec<PathBuf>,
+        preset: ConversionPreset,
+        settings: AppSettings,
+    ) -> Vec<String> {
         if files.is_empty() {
-            return;
+            return Vec::new();
         }
         self.cancel_all.store(false, Ordering::SeqCst);
 
@@ -132,6 +141,7 @@ impl ConversionManager {
         ));
 
         self.spawn_workers(settings);
+        new_job_ids
     }
 
     pub fn retry_job(&self, job_id: &str, settings: AppSettings) {
