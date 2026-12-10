@@ -1,6 +1,7 @@
 use crate::donut_widget::show_donut_wheel_ex;
 use crate::global_drag::{GlobalDragEvent, GlobalDragWatcher};
 use crate::issue_reporter::{self, FreezeWatchdog};
+use crate::single_instance::SingleInstanceGuard;
 use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
 use crate::tray::{SystemTray, TrayEvent};
 use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
@@ -47,6 +48,13 @@ pub struct StartupLaunch {
     pub convert_preset_name: Option<String>,
     pub files: Vec<PathBuf>,
     pub start_hidden_in_tray: bool,
+    pub auto_close_after_cli_batch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoCloseMode {
+    ExitApp,
+    HideToTray,
 }
 
 #[derive(Default)]
@@ -71,7 +79,11 @@ pub struct AllConvertApp {
     drag_watcher: GlobalDragWatcher,
     freeze_watchdog: FreezeWatchdog,
     tray: SystemTray,
+    single_instance: Arc<SingleInstanceGuard>,
     allow_true_close: bool,
+    window_visible: bool,
+    auto_close_mode: Option<AutoCloseMode>,
+    all_done_since: Option<std::time::Instant>,
     floating_overlay: Option<FloatingWheelState>,
     view: ActiveView,
     settings_tab: SettingsTab,
@@ -98,7 +110,12 @@ pub struct AllConvertApp {
 }
 
 impl AllConvertApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, launch: StartupLaunch) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        launch: StartupLaunch,
+        single_instance: Arc<SingleInstanceGuard>,
+    ) -> Self {
+        single_instance.attach_repaint_ctx(cc.egui_ctx.clone());
         configure_vietnamese_fonts(&cc.egui_ctx);
         let mut settings = SettingsStore::load();
         settings.start_with_windows = WindowsIntegration::is_start_with_windows_enabled();
@@ -117,7 +134,15 @@ impl AllConvertApp {
             drag_watcher,
             freeze_watchdog: FreezeWatchdog::start(),
             tray: SystemTray::start(cc.egui_ctx.clone()),
+            single_instance,
             allow_true_close: false,
+            window_visible: !launch.start_hidden_in_tray,
+            auto_close_mode: if launch.auto_close_after_cli_batch {
+                Some(AutoCloseMode::ExitApp)
+            } else {
+                None
+            },
+            all_done_since: None,
             floating_overlay: None,
             view: launch.initial_view,
             settings_tab: SettingsTab::General,
@@ -385,17 +410,23 @@ impl AllConvertApp {
         for ev in self.tray.drain_events() {
             match ev {
                 TrayEvent::OpenMain => {
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayEvent::OpenWheel => {
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
                     self.view = ActiveView::Wheel;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayEvent::OpenSettings => {
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
                     self.view = ActiveView::Settings;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -406,6 +437,72 @@ impl AllConvertApp {
                     self.tray.shutdown();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+            }
+        }
+    }
+
+    fn poll_ipc_events(&mut self, ctx: &egui::Context) {
+        for msg in self.single_instance.drain_incoming() {
+            match msg.mode.as_str() {
+                "convert" => {
+                    if !msg.files.is_empty() {
+                        let preset = msg
+                            .preset_name
+                            .as_deref()
+                            .and_then(|name| {
+                                self.settings
+                                    .presets
+                                    .iter()
+                                    .find(|p| p.full_name.eq_ignore_ascii_case(name))
+                                    .cloned()
+                            })
+                            .unwrap_or_else(|| self.current_preset());
+
+                        self.donut_category = DonutProfileSelector::dominant_category(&msg.files);
+                        self.manager
+                            .enqueue_batch(msg.files, preset, self.settings.clone());
+                        self.all_done_since = None;
+                        self.view = ActiveView::Convert;
+
+                        if !self.window_visible {
+                            self.window_visible = true;
+                            if self.auto_close_mode.is_none() {
+                                self.auto_close_mode = Some(AutoCloseMode::HideToTray);
+                            }
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                    }
+                }
+                "wheel" => {
+                    if !msg.files.is_empty() {
+                        self.donut_category = DonutProfileSelector::dominant_category(&msg.files);
+                        self.pending_wheel_files.extend(msg.files);
+                    }
+                    self.view = ActiveView::Wheel;
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                "settings" => {
+                    self.view = ActiveView::Settings;
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                "show" => {
+                    self.window_visible = true;
+                    self.auto_close_mode = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                _ => {}
             }
         }
     }
@@ -592,6 +689,7 @@ impl eframe::App for AllConvertApp {
         self.poll_ffmpeg_download();
         self.poll_global_drag_events(ctx);
         self.poll_tray_events(ctx);
+        self.poll_ipc_events(ctx);
         self.render_floating_wheel_overlay(ctx, &palette);
 
         // When minimized-to-tray mode is enabled, clicking X hides cleanly to System Tray
@@ -599,6 +697,7 @@ impl eframe::App for AllConvertApp {
             && self.settings.start_minimized_to_tray
             && !self.allow_true_close
         {
+            self.window_visible = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             GlobalDragWatcher::trim_working_set();
@@ -610,6 +709,42 @@ impl eframe::App for AllConvertApp {
             .any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
         if has_active || self.is_downloading_ffmpeg {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
+        // Auto-close CLI conversion popup once all queued jobs finish with 0 failures
+        if let Some(close_mode) = self.auto_close_mode {
+            if has_active {
+                self.all_done_since = None;
+            } else if !jobs.is_empty() {
+                let any_failed = jobs.iter().any(|j| j.status == JobStatus::Failed);
+                if any_failed {
+                    // Keep popup visible so the user can inspect the error or retry
+                    self.auto_close_mode = None;
+                    self.all_done_since = None;
+                } else {
+                    let done_at = *self
+                        .all_done_since
+                        .get_or_insert_with(std::time::Instant::now);
+                    if done_at.elapsed() >= std::time::Duration::from_millis(1200) {
+                        match close_mode {
+                            AutoCloseMode::ExitApp => {
+                                self.allow_true_close = true;
+                                self.tray.shutdown();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            AutoCloseMode::HideToTray => {
+                                self.auto_close_mode = None;
+                                self.all_done_since = None;
+                                self.window_visible = false;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                GlobalDragWatcher::trim_working_set();
+                            }
+                        }
+                    } else {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                    }
+                }
+            }
         }
 
         // Trim unused startup/idle heap pages while keeping the OpenGL context 100% alive

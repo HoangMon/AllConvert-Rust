@@ -4,10 +4,12 @@ mod app;
 mod donut_widget;
 mod global_drag;
 mod issue_reporter;
+mod single_instance;
 mod theme;
 mod tray;
 
 use app::{ActiveView, AllConvertApp, StartupLaunch};
+use single_instance::{IpcLaunchPayload, SingleInstanceGuard};
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +37,7 @@ fn parse_cli() -> StartupLaunch {
         convert_preset_name: None,
         files: Vec::new(),
         start_hidden_in_tray: false,
+        auto_close_after_cli_batch: false,
     };
 
     let mut i = 0;
@@ -55,6 +58,7 @@ fn parse_cli() -> StartupLaunch {
                 if i + 1 < args.len() {
                     i += 1;
                     launch.convert_preset_name = Some(args[i].clone());
+                    launch.auto_close_after_cli_batch = true;
                 }
             }
             other => {
@@ -140,13 +144,38 @@ fn main() {
         );
     }));
 
+    // Single-instance check: if another AllConvert-Rust is already running, forward CLI args/files
+    // to its queue and exit immediately so selecting N files in Explorer opens only ONE popup!
+    let initial_launch = parse_cli();
+    let ipc_payload = IpcLaunchPayload {
+        mode: if initial_launch.auto_close_after_cli_batch {
+            "convert".to_string()
+        } else if initial_launch.initial_view == ActiveView::Wheel {
+            "wheel".to_string()
+        } else if initial_launch.initial_view == ActiveView::Settings {
+            "settings".to_string()
+        } else if initial_launch.start_hidden_in_tray {
+            "startup".to_string()
+        } else {
+            "show".to_string()
+        },
+        preset_name: initial_launch.convert_preset_name.clone(),
+        files: initial_launch.files.clone(),
+    };
+
+    let Ok(guard) = SingleInstanceGuard::acquire_or_forward(&ipc_payload) else {
+        return;
+    };
+    let single_instance = Arc::new(guard);
+
     // 1. Try fast native OpenGL (`glow`) first (best startup speed & ~5 MB background RAM)
     let launch_gl = parse_cli();
     let hidden_gl = launch_gl.start_hidden_in_tray;
+    let si_gl = single_instance.clone();
     let glow_res = eframe::run_native(
         "AllConvert Rust",
         build_native_options(eframe::Renderer::Glow, hidden_gl),
-        Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_gl)))),
+        Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_gl, si_gl)))),
     );
 
     if let Err(glow_err) = glow_res {
@@ -154,10 +183,11 @@ fn main() {
         //    so Windows 10/11 VMs (VMware, VirtualBox, Hyper-V, RDP) always launch cleanly!
         let launch_wgpu = parse_cli();
         let hidden_wgpu = launch_wgpu.start_hidden_in_tray;
+        let si_wgpu = single_instance.clone();
         let wgpu_res = eframe::run_native(
             "AllConvert Rust",
             build_native_options(eframe::Renderer::Wgpu, hidden_wgpu),
-            Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_wgpu)))),
+            Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_wgpu, si_wgpu)))),
         );
 
         if let Err(wgpu_err) = wgpu_res {

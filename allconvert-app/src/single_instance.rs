@@ -1,0 +1,112 @@
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const IPC_ADDR: &str = "127.0.0.1:47921";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcLaunchPayload {
+    pub mode: String, // "convert" | "wheel" | "settings" | "show"
+    pub preset_name: Option<String>,
+    pub files: Vec<PathBuf>,
+}
+
+/// Ensures only ONE AllConvert-Rust instance runs at a time.
+/// When Windows Explorer launches N processes for N selected files, instances #2..#N
+/// forward their files over localhost IPC to instance #1 and exit immediately (< 5 ms).
+pub struct SingleInstanceGuard {
+    incoming: Arc<Mutex<Vec<IpcLaunchPayload>>>,
+    repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
+}
+
+impl SingleInstanceGuard {
+    /// Tries to become the primary instance.
+    /// Returns `Ok(guard)` if this process is the primary instance, or `Err(())` if
+    /// another instance is already running and `payload` was forwarded to it.
+    pub fn acquire_or_forward(payload: &IpcLaunchPayload) -> Result<Self, ()> {
+        // Retry briefly in case two Explorer processes race at the exact same millisecond
+        for attempt in 0..8 {
+            match TcpListener::bind(IPC_ADDR) {
+                Ok(listener) => {
+                    let incoming = Arc::new(Mutex::new(Vec::new()));
+                    let repaint_ctx: Arc<Mutex<Option<egui::Context>>> =
+                        Arc::new(Mutex::new(None));
+
+                    let inc_clone = incoming.clone();
+                    let ctx_clone = repaint_ctx.clone();
+                    std::thread::spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut reader = BufReader::new(stream);
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_ok() {
+                                if let Ok(msg) =
+                                    serde_json::from_str::<IpcLaunchPayload>(line.trim())
+                                {
+                                    if let Ok(mut q) = inc_clone.lock() {
+                                        q.push(msg);
+                                    }
+                                    if let Ok(guard) = ctx_clone.lock() {
+                                        if let Some(ctx) = guard.as_ref() {
+                                            ctx.request_repaint();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    return Ok(Self {
+                        incoming,
+                        repaint_ctx,
+                    });
+                }
+                Err(_) => {
+                    if Self::forward_to_primary(payload) {
+                        return Err(());
+                    }
+                    if attempt < 7 {
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                }
+            }
+        }
+
+        // Fallback if port is blocked by another unrelated app: run standalone
+        Ok(Self {
+            incoming: Arc::new(Mutex::new(Vec::new())),
+            repaint_ctx: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    fn forward_to_primary(payload: &IpcLaunchPayload) -> bool {
+        if let Ok(mut stream) =
+            TcpStream::connect_timeout(&IPC_ADDR.parse().unwrap(), Duration::from_millis(400))
+        {
+            if let Ok(json) = serde_json::to_string(payload) {
+                let _ = stream.write_all(json.as_bytes());
+                let _ = stream.write_all(b"\n");
+                let _ = stream.flush();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn attach_repaint_ctx(&self, ctx: egui::Context) {
+        if let Ok(mut guard) = self.repaint_ctx.lock() {
+            *guard = Some(ctx);
+        }
+    }
+
+    pub fn drain_incoming(&self) -> Vec<IpcLaunchPayload> {
+        if let Ok(mut q) = self.incoming.lock() {
+            std::mem::take(&mut *q)
+        } else {
+            Vec::new()
+        }
+    }
+}
