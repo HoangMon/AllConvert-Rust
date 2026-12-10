@@ -252,12 +252,32 @@ fn url_encode(input: &str) -> String {
 fn open_url(url: &str) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let mut verb: Vec<u16> = OsStr::new("open").encode_wide().collect();
+        verb.push(0);
+        let mut wide_url: Vec<u16> = OsStr::new(url).encode_wide().collect();
+        wide_url.push(0);
+
+        // Native ShellExecuteW passes `&` and `%XX` URL-encoded query parameters verbatim
+        // without cmd.exe splitting on `&` or expanding `%` variables.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                wide_url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
     }
 }
 
