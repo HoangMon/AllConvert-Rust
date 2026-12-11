@@ -39,8 +39,8 @@ Rust Native  ██████████                                  318
 ```
 Benchmark result:
 [BENCHMARK.md](https://github.com/HoangMon/AllConvert-Rust/blob/main/BENCHMARK.md)
-
-[TEST_CASE.md]((https://github.com/HoangMon/AllConvert-Rust/blob/main/TEST_CASES.md))
+Test case result:
+[TEST_CASE.md](https://github.com/HoangMon/AllConvert-Rust/blob/main/TEST_CASES.md)
 
 ## Build from Source
 ```powershell
