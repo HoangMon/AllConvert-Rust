@@ -1,11 +1,41 @@
+use allconvert_core::settings::SettingsStore;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const IPC_ADDR: &str = "127.0.0.1:47921";
+const IPC_PORT: u16 = 47921;
+const MAX_IPC_BYTES: u64 = 64 * 1024; // 64 KB cap to prevent local OOM DoS
+
+fn ipc_socket_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], IPC_PORT))
+}
+
+fn token_file_path() -> PathBuf {
+    SettingsStore::app_data_dir().join("ipc.token")
+}
+
+fn write_fresh_ipc_token() -> String {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let path = token_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, &token);
+    token
+}
+
+fn read_ipc_token() -> Option<String> {
+    let raw = std::fs::read_to_string(token_file_path()).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpcLaunchPayload {
@@ -14,9 +44,15 @@ pub struct IpcLaunchPayload {
     pub files: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IpcEnvelope {
+    token: String,
+    payload: IpcLaunchPayload,
+}
+
 /// Ensures only ONE AllConvert-Rust instance runs at a time.
 /// When Windows Explorer launches N processes for N selected files, instances #2..#N
-/// forward their files over localhost IPC to instance #1 and exit immediately (< 5 ms).
+/// forward their files over authenticated localhost IPC to instance #1 and exit immediately (< 5 ms).
 pub struct SingleInstanceGuard {
     incoming: Arc<Mutex<Vec<IpcLaunchPayload>>>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -27,10 +63,12 @@ impl SingleInstanceGuard {
     /// Returns `Ok(guard)` if this process is the primary instance, or `Err(())` if
     /// another instance is already running and `payload` was forwarded to it.
     pub fn acquire_or_forward(payload: &IpcLaunchPayload) -> Result<Self, ()> {
+        let addr = ipc_socket_addr();
         // Retry briefly in case two Explorer processes race at the exact same millisecond
         for attempt in 0..8 {
-            match TcpListener::bind(IPC_ADDR) {
+            match TcpListener::bind(addr) {
                 Ok(listener) => {
+                    let expected_token = write_fresh_ipc_token();
                     let incoming = Arc::new(Mutex::new(Vec::new()));
                     let repaint_ctx: Arc<Mutex<Option<egui::Context>>> =
                         Arc::new(Mutex::new(None));
@@ -40,12 +78,14 @@ impl SingleInstanceGuard {
                     std::thread::spawn(move || {
                         for stream in listener.incoming().flatten() {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let mut reader = BufReader::new(stream);
+                            let mut reader = BufReader::new(stream.take(MAX_IPC_BYTES));
                             let mut line = String::new();
                             if reader.read_line(&mut line).is_ok() {
-                                if let Ok(msg) =
-                                    serde_json::from_str::<IpcLaunchPayload>(line.trim())
-                                {
+                                if let Ok(env) = serde_json::from_str::<IpcEnvelope>(line.trim()) {
+                                    if env.token != expected_token {
+                                        continue;
+                                    }
+                                    let msg = env.payload;
                                     let should_wake = msg.mode != "startup";
                                     if let Ok(mut q) = inc_clone.lock() {
                                         q.push(msg);
@@ -87,10 +127,17 @@ impl SingleInstanceGuard {
     }
 
     fn forward_to_primary(payload: &IpcLaunchPayload) -> bool {
+        let Some(token) = read_ipc_token() else {
+            return false;
+        };
         if let Ok(mut stream) =
-            TcpStream::connect_timeout(&IPC_ADDR.parse().unwrap(), Duration::from_millis(400))
+            TcpStream::connect_timeout(&ipc_socket_addr(), Duration::from_millis(400))
         {
-            if let Ok(json) = serde_json::to_string(payload) {
+            let env = IpcEnvelope {
+                token,
+                payload: payload.clone(),
+            };
+            if let Ok(json) = serde_json::to_string(&env) {
                 let _ = stream.write_all(json.as_bytes());
                 let _ = stream.write_all(b"\n");
                 let _ = stream.flush();

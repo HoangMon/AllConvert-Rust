@@ -7,6 +7,7 @@ mod issue_reporter;
 mod single_instance;
 mod theme;
 mod tray;
+mod updater;
 
 use app::{ActiveView, AllConvertApp, StartupLaunch};
 use single_instance::{IpcLaunchPayload, SingleInstanceGuard};
@@ -38,6 +39,8 @@ fn parse_cli() -> StartupLaunch {
         files: Vec::new(),
         start_hidden_in_tray: false,
         auto_close_after_cli_batch: false,
+        after_update_pid: None,
+        just_updated_to: None,
     };
 
     let mut i = 0;
@@ -59,6 +62,18 @@ fn parse_cli() -> StartupLaunch {
                     i += 1;
                     launch.convert_preset_name = Some(args[i].clone());
                     launch.auto_close_after_cli_batch = true;
+                }
+            }
+            "--after-update-pid" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    launch.after_update_pid = args[i].parse::<u32>().ok();
+                }
+            }
+            "--updated" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    launch.just_updated_to = Some(args[i].clone());
                 }
             }
             other => {
@@ -150,6 +165,10 @@ fn main() {
     // Single-instance check: if another AllConvert-Rust is already running, forward CLI args/files
     // to its queue and exit immediately so selecting N files in Explorer opens only ONE popup!
     let initial_launch = parse_cli();
+
+    // If relaunched right after an in-place self-update, wait for the old PID to exit
+    // and remove the temporary `.old` backup executable before binding single-instance IPC.
+    updater::finish_post_update_cleanup(initial_launch.after_update_pid);
     let ipc_payload = IpcLaunchPayload {
         mode: if initial_launch.auto_close_after_cli_batch {
             "convert".to_string()

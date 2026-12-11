@@ -4,6 +4,7 @@ use crate::issue_reporter::{self, FreezeWatchdog};
 use crate::single_instance::SingleInstanceGuard;
 use crate::theme::{apply_theme, configure_vietnamese_fonts, ThemePalette};
 use crate::tray::{self, SystemTray, TrayEvent};
+use crate::updater::{self, ReleaseInfo, UpdateCheckOutcome};
 use allconvert_core::donut::{DonutFace, DonutProfileSelector, DonutSlice, RadialWheelConfig};
 use allconvert_core::engines::ffmpeg_engine::FfmpegEngine;
 use allconvert_core::engines::pdf_engine::PdfEngine;
@@ -49,6 +50,8 @@ pub struct StartupLaunch {
     pub files: Vec<PathBuf>,
     pub start_hidden_in_tray: bool,
     pub auto_close_after_cli_batch: bool,
+    pub after_update_pid: Option<u32>,
+    pub just_updated_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +65,20 @@ struct FfmpegDownloadState {
     progress: f32,
     detail: String,
     result: Option<Result<PathBuf, String>>,
+}
+
+#[derive(Default)]
+struct UpdateDownloadState {
+    progress: f32,
+    detail: String,
+    result: Option<Result<PathBuf, String>>,
+}
+
+enum UpdateCheckMsg {
+    Finished {
+        manual: bool,
+        outcome: Result<UpdateCheckOutcome, String>,
+    },
 }
 
 enum DialogResult {
@@ -105,6 +122,16 @@ pub struct AllConvertApp {
     toast_message: Option<(String, bool)>,
     ffmpeg_download: Arc<Mutex<FfmpegDownloadState>>,
     is_downloading_ffmpeg: bool,
+    update_check_tx: std::sync::mpsc::Sender<UpdateCheckMsg>,
+    update_check_rx: std::sync::mpsc::Receiver<UpdateCheckMsg>,
+    is_checking_update: bool,
+    update_status_msg: Option<(String, bool)>,
+    available_update: Option<ReleaseInfo>,
+    show_update_modal: bool,
+    update_download: Arc<Mutex<UpdateDownloadState>>,
+    is_downloading_update: bool,
+    update_download_error: Option<String>,
+    update_completed_version: Option<String>,
     dialog_tx: std::sync::mpsc::Sender<DialogResult>,
     dialog_rx: std::sync::mpsc::Receiver<DialogResult>,
     dialog_open: Arc<std::sync::atomic::AtomicBool>,
@@ -144,6 +171,7 @@ impl AllConvertApp {
         let drag_watcher =
             GlobalDragWatcher::start(settings.enable_ctrl_drag_wheel, cc.egui_ctx.clone());
         let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
+        let (update_check_tx, update_check_rx) = std::sync::mpsc::channel();
 
         let mut app = Self {
             settings,
@@ -171,6 +199,16 @@ impl AllConvertApp {
             toast_message: None,
             ffmpeg_download: Arc::new(Mutex::new(FfmpegDownloadState::default())),
             is_downloading_ffmpeg: false,
+            update_check_tx,
+            update_check_rx,
+            is_checking_update: false,
+            update_status_msg: None,
+            available_update: None,
+            show_update_modal: false,
+            update_download: Arc::new(Mutex::new(UpdateDownloadState::default())),
+            is_downloading_update: false,
+            update_download_error: None,
+            update_completed_version: launch.just_updated_to,
             dialog_tx,
             dialog_rx,
             dialog_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -217,6 +255,11 @@ impl AllConvertApp {
             app.manager
                 .log("FFmpeg not found on startup — auto-downloading to local tools folder...");
             app.start_ffmpeg_download(cc.egui_ctx.clone());
+        }
+
+        // Automatically check GitHub Releases in the background (delayed 1.5s so startup stays instant)
+        if app.settings.auto_check_updates && !launch.auto_close_after_cli_batch {
+            app.start_update_check(cc.egui_ctx.clone(), false);
         }
 
         app
@@ -501,6 +544,362 @@ impl AllConvertApp {
         }
     }
 
+    fn start_update_check(&mut self, repaint_ctx: egui::Context, manual: bool) {
+        if self.is_checking_update || self.is_downloading_update {
+            return;
+        }
+        self.is_checking_update = true;
+        if manual {
+            let lang = self.lang();
+            self.update_status_msg = Some((tr(lang, "update.checking").to_string(), false));
+        }
+        let tx = self.update_check_tx.clone();
+        std::thread::spawn(move || {
+            if !manual {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            let outcome = updater::check_latest_release();
+            let _ = tx.send(UpdateCheckMsg::Finished { manual, outcome });
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_update_download(&mut self, repaint_ctx: egui::Context, release: ReleaseInfo) {
+        if self.is_downloading_update {
+            return;
+        }
+        self.is_downloading_update = true;
+        self.update_download_error = None;
+        if let Ok(mut st) = self.update_download.lock() {
+            st.progress = 0.02;
+            st.detail.clear();
+            st.result = None;
+        }
+        let state_arc = self.update_download.clone();
+        std::thread::spawn(move || {
+            let p_state = state_arc.clone();
+            let p_ctx = repaint_ctx.clone();
+            let res = updater::download_and_prepare_update(&release, move |pct, detail| {
+                if let Ok(mut st) = p_state.lock() {
+                    st.progress = pct;
+                    st.detail = detail;
+                }
+                p_ctx.request_repaint();
+            });
+            if let Ok(mut st) = state_arc.lock() {
+                st.progress = if res.is_ok() { 1.0 } else { 0.0 };
+                st.result = Some(res);
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn poll_update_events(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
+        while let Ok(msg) = self.update_check_rx.try_recv() {
+            match msg {
+                UpdateCheckMsg::Finished { manual, outcome } => {
+                    self.is_checking_update = false;
+                    match outcome {
+                        Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
+                            self.manager.log(format!(
+                                "Update available on GitHub Releases: {} (current {})",
+                                info.tag_name,
+                                updater::CURRENT_VERSION
+                            ));
+                            self.update_status_msg = Some((
+                                format!("{} {}", tr(lang, "update.modal_title"), info.tag_name),
+                                false,
+                            ));
+                            self.available_update = Some(info);
+                            self.show_update_modal = true;
+                            if !self.window_visible {
+                                self.window_visible = true;
+                                tray::restore_main_window_win32();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            }
+                        }
+                        Ok(UpdateCheckOutcome::UpToDate { latest_tag }) => {
+                            if manual {
+                                self.update_status_msg = Some((
+                                    format!("{} ({latest_tag})", tr(lang, "update.up_to_date")),
+                                    false,
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            self.manager.log(format!("Update check failed: {e}"));
+                            if manual {
+                                self.update_status_msg = Some((e, true));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.is_downloading_update {
+            let taken = self
+                .update_download
+                .lock()
+                .ok()
+                .and_then(|mut st| st.result.take());
+            if let Some(res) = taken {
+                self.is_downloading_update = false;
+                match res {
+                    Ok(staged_exe) => {
+                        let new_tag = self
+                            .available_update
+                            .as_ref()
+                            .map(|r| r.tag_name.clone())
+                            .unwrap_or_else(|| updater::CURRENT_VERSION.to_string());
+                        self.manager.log(format!(
+                            "Update staged at {} — applying live self-update to {new_tag} and restarting...",
+                            staged_exe.display()
+                        ));
+                        match updater::apply_update_and_relaunch(&staged_exe, &new_tag) {
+                            Ok(()) => {
+                                self.tray.shutdown();
+                                std::process::exit(0);
+                            }
+                            Err(e) => {
+                                self.update_download_error = Some(e);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.manager.log(format!("Update download failed: {e}"));
+                        self.update_download_error = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_update_modal(&mut self, ctx: &egui::Context, palette: &ThemePalette) {
+        if !self.show_update_modal {
+            return;
+        }
+        let Some(release) = self.available_update.clone() else {
+            self.show_update_modal = false;
+            return;
+        };
+        let lang = self.lang();
+        let mut close_modal = false;
+        let mut start_download = false;
+
+        egui::Window::new(tr(lang, "update.modal_title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(460.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(palette.card_bg)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.2_f32, palette.primary))
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    Frame::new()
+                        .fill(palette.primary_soft)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  ->  {}",
+                                    updater::CURRENT_VERSION,
+                                    release.tag_name
+                                ))
+                                .strong()
+                                .color(palette.primary),
+                            );
+                        });
+                    if release.asset_size_bytes > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({})",
+                                release.asset_name,
+                                format_bytes(release.asset_size_bytes)
+                            ))
+                            .size(12.0)
+                            .color(palette.text_muted),
+                        );
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr(lang, "update.prompt_question"))
+                        .size(13.5)
+                        .color(palette.text_primary),
+                );
+
+                if !release.notes.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(tr(lang, "update.release_notes"))
+                            .size(12.0)
+                            .strong()
+                            .color(palette.text_secondary),
+                    );
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(palette.subtle_bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.0_f32, palette.border_light))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .id_salt("update_notes_scroll")
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&release.notes)
+                                            .size(12.0)
+                                            .color(palette.text_secondary),
+                                    );
+                                });
+                        });
+                }
+
+                if self.is_downloading_update {
+                    ui.add_space(12.0);
+                    let (pct, detail) = self
+                        .update_download
+                        .lock()
+                        .map(|st| (st.progress.clamp(0.0, 1.0), st.detail.clone()))
+                        .unwrap_or((0.0, String::new()));
+                    let status_text = match detail.as_str() {
+                        "VERIFYING" | "READY" => tr(lang, "update.applying").to_string(),
+                        "" => tr(lang, "update.downloading").to_string(),
+                        other => format!("{} ({other})", tr(lang, "update.downloading")),
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(pct)
+                            .desired_width(ui.available_width())
+                            .desired_height(18.0)
+                            .fill(palette.primary)
+                            .text(RichText::new(status_text).size(11.5).color(Color32::WHITE)),
+                    );
+                } else if let Some(err) = &self.update_download_error {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(err).size(12.0).color(palette.danger));
+                }
+
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let update_label = if self.update_download_error.is_some() {
+                        tr(lang, "update.btn_retry")
+                    } else {
+                        tr(lang, "update.btn_update_now")
+                    };
+                    let primary_btn = egui::Button::new(
+                        RichText::new(update_label)
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(palette.primary)
+                    .stroke(Stroke::NONE)
+                    .min_size(Vec2::new(124.0, 34.0));
+                    if ui
+                        .add_enabled(!self.is_downloading_update, primary_btn)
+                        .clicked()
+                    {
+                        start_download = true;
+                    }
+
+                    let later_btn = egui::Button::new(
+                        RichText::new(tr(lang, "update.btn_later"))
+                            .size(13.0)
+                            .color(palette.text_primary),
+                    )
+                    .fill(palette.subtle_bg)
+                    .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                    .min_size(Vec2::new(92.0, 34.0));
+                    if ui
+                        .add_enabled(!self.is_downloading_update, later_btn)
+                        .clicked()
+                    {
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if start_download {
+            self.start_update_download(ctx.clone(), release);
+        }
+        if close_modal {
+            self.show_update_modal = false;
+            self.update_download_error = None;
+        }
+    }
+
+    fn render_update_completed_modal(&mut self, ctx: &egui::Context, palette: &ThemePalette) {
+        let Some(ver) = self.update_completed_version.clone() else {
+            return;
+        };
+        let lang = self.lang();
+        let mut dismiss = false;
+
+        egui::Window::new(tr(lang, "update.completed_title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(400.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(palette.card_bg)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.2_f32, palette.success))
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(palette.success_soft)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("AllConvert Rust {ver}"))
+                                .strong()
+                                .color(palette.success),
+                        );
+                    });
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!("{} {ver}.", tr(lang, "update.completed_msg")))
+                        .size(13.5)
+                        .color(palette.text_primary),
+                );
+
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ok_btn = egui::Button::new(
+                        RichText::new(tr(lang, "btn.ok"))
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(palette.primary)
+                    .stroke(Stroke::NONE)
+                    .min_size(Vec2::new(96.0, 32.0));
+                    if ui.add(ok_btn).clicked() {
+                        dismiss = true;
+                    }
+                });
+            });
+
+        if dismiss {
+            self.update_completed_version = None;
+        }
+    }
+
     fn poll_global_drag_events(&mut self, ctx: &egui::Context) {
         const OVERLAY_SIZE: f32 = 380.0;
         let ppp = ctx.pixels_per_point().max(0.5);
@@ -578,11 +977,6 @@ impl AllConvertApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                TrayEvent::Exit => {
-                    self.allow_true_close = true;
-                    self.tray.shutdown();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
@@ -923,6 +1317,7 @@ impl eframe::App for AllConvertApp {
         self.poll_dialog_results();
         self.handle_dropped_files(ctx);
         self.poll_ffmpeg_download();
+        self.poll_update_events(ctx);
         self.poll_global_drag_events(ctx);
         self.poll_tray_events(ctx);
         self.poll_ipc_events(ctx);
@@ -944,7 +1339,7 @@ impl eframe::App for AllConvertApp {
         let has_active = jobs
             .iter()
             .any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
-        if has_active || self.is_downloading_ffmpeg {
+        if has_active || self.is_downloading_ffmpeg || self.is_downloading_update {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
@@ -1030,6 +1425,9 @@ impl eframe::App for AllConvertApp {
                 ActiveView::Settings => self.render_settings_view(ui, &palette, &jobs),
                 ActiveView::Help => self.render_help_view(ui, &palette),
             });
+
+        self.render_update_modal(ctx, &palette);
+        self.render_update_completed_modal(ctx, &palette);
     }
 }
 
@@ -2036,6 +2434,71 @@ impl AllConvertApp {
                         self.drag_watcher
                             .set_enabled(self.settings.enable_ctrl_drag_wheel);
                     }
+                    ui.checkbox(
+                        &mut self.settings.auto_check_updates,
+                        tr(lang, "update.auto_check"),
+                    );
+                });
+
+            ui.add_space(12.0);
+
+            // Software Updates (GitHub Releases) Card
+            Frame::new()
+                .fill(palette.card_bg)
+                .corner_radius(CornerRadius::same(10))
+                .stroke(Stroke::new(1.0_f32, palette.border_light))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "update.section_title"))
+                            .strong()
+                            .size(14.5)
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                tr(lang, "update.current_ver"),
+                                updater::CURRENT_VERSION
+                            ))
+                            .size(12.5)
+                            .color(palette.text_secondary),
+                        );
+                        ui.add_space(12.0);
+                        let check_btn = egui::Button::new(
+                            RichText::new(if self.is_checking_update {
+                                tr(lang, "update.checking")
+                            } else {
+                                tr(lang, "update.btn_check")
+                            })
+                            .size(12.5)
+                            .strong()
+                            .color(palette.text_primary),
+                        )
+                        .fill(palette.subtle_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                        .min_size(Vec2::new(0.0, 30.0));
+                        if ui
+                            .add_enabled(!self.is_checking_update && !self.is_downloading_update, check_btn)
+                            .clicked()
+                        {
+                            self.start_update_check(ui.ctx().clone(), true);
+                        }
+                    });
+                    if let Some((msg, is_err)) = &self.update_status_msg {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .size(12.0)
+                                .color(if *is_err {
+                                    palette.danger
+                                } else {
+                                    palette.primary
+                                }),
+                        );
+                    }
                 });
 
             ui.add_space(12.0);
@@ -2559,8 +3022,10 @@ impl AllConvertApp {
 
                     if faces_len < 6 && ui.button(tr(lang, "wheel.add_face")).clicked() {
                         let new_num = faces_len + 1;
-                        let mut nf = DonutFace::default();
-                        nf.title = format!("Face {new_num}");
+                        let nf = DonutFace {
+                            title: format!("Face {new_num}"),
+                            ..Default::default()
+                        };
                         self.settings
                             .radial_wheel
                             .faces_for_mut(self.wheel_edit_cat)
@@ -3023,8 +3488,12 @@ impl AllConvertApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "Rust Native Engine v1.0.0  •  Workers: {}  •  Active: {}  •  Done: {}  •  Errors: {}",
-                    self.settings.max_parallel_jobs, running, done, failed
+                    "Rust Native Engine {}  •  Workers: {}  •  Active: {}  •  Done: {}  •  Errors: {}",
+                    updater::CURRENT_VERSION,
+                    self.settings.max_parallel_jobs,
+                    running,
+                    done,
+                    failed
                 ))
                 .size(11.5)
                 .color(palette.text_muted),

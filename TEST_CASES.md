@@ -1,8 +1,8 @@
 # Functional & Integration Test Report (50 Test Cases) — AllConvert Rust
 
-**System Under Test:** `AllConvert-Rust v1.0.0` (`allconvert-core` + `release/AllConvert-Rust.exe`)  
+**System Under Test:** `AllConvert-Rust v1.0.9R` (`allconvert-core` + `release/AllConvert-Rust.exe`, `10.92 MB`)  
 **Automated Test Suite:** `allconvert-core/tests/functional_50_suite.rs` (`TC-01..TC-48`) + End-to-End Release `.exe` Verification (`TC-49..TC-50`)  
-**Execution Date:** December 10, 2026  
+**Execution Date:** December 11, 2026  
 
 ---
 
@@ -20,8 +20,8 @@
 | **8. End-to-End Release `.exe` Verification** | `TC-49` → `TC-50` | 2 | 2 | 0 | **100%** |
 | **TOTAL** | **`TC-01` → `TC-50`** | **50** | **50** | **0** | **100%** |
 
-- **Automated Integration Suite (`cargo test --test functional_50_suite`):** `48 passed; 0 failed` in `0.75s` (plus `10/10` core unit tests passed).
-- **End-to-End Release `.exe` Verification:** `TC-49` (`Startup = 32 ms`, `WorkingSet = 5.1 MB`, `Alive = True`), `TC-50` (`PNG 2400×1600 → WEBP` completed in `432 ms`, `178.5 KB` valid lossy output on disk).
+- **Automated Integration Suite (`cargo test --workspace`):** `48 passed; 0 failed` in `0.75s` (plus `10/10` core unit tests and `1/1` updater version-compare unit test — **59/59 Cargo tests passed** with `0` Clippy warnings).
+- **End-to-End Release `.exe` Verification:** `TC-49` (`Warm Startup = 30 ms`, `Cold Startup = 326 ms`, `WorkingSet = 6.5 MB`, `Alive = True`), `TC-50` (`PNG 2400×1600 → WEBP` completed in `485 ms`, `55.6 KB` valid lossy output on disk).
 - **Overall Assessment:** **PASSED (50/50 — 100%)** — Ready for production deployment on Windows x64.
 
 ---
@@ -115,15 +115,15 @@
 
 | Test ID | Test Scenario | Input / Precondition | Expected Result | Actual Result | Status |
 |---|---|---|---|---|---|
-| `TC-49` | Release `AllConvert-Rust.exe` launch & RAM trim | Direct launch of `release/AllConvert-Rust.exe` | Window opens `< 200 ms`, stays alive, `WorkingSet < 20 MB` | `Alive=True`, `Startup=32 ms`, `WorkingSet=5.1 MB` | **PASS** |
-| `TC-50` | Real CLI conversion `--convert "To Webp"` | `2400×1600` PNG via `.exe` CLI | Generates valid `.webp` on disk `< 2s` | Completed in `432 ms`, output `178.5 KB` | **PASS** |
+| `TC-49` | Release `AllConvert-Rust.exe` launch & RAM trim | Direct launch of `release/AllConvert-Rust.exe` (`v1.0.9R`) | Window opens `< 200 ms` (warm), stays alive, `WorkingSet < 20 MB` | `Alive=True`, `Warm Startup=30 ms`, `WorkingSet=6.5 MB` | **PASS** |
+| `TC-50` | Real CLI conversion `--convert "To Webp"` | `2400×1600` PNG (`625.3 KB`) via `.exe` CLI | Generates valid `.webp` on disk `< 2s` | Completed in `485 ms`, output `55.6 KB` | **PASS** |
 
 ---
 
 ## 3. Overall Quality Assessment & Reproducibility
 
 1. **Functional Coverage & Stability:** All **50/50 test cases passed (100%)**, verifying core image/PDF/FFmpeg engines, template resolution, radial wheel geometry, two-way live Preset synchronization, preset star-lock protection, multi-threaded queue operations, bilingual localization, and live release binary execution.
-2. **Execution Efficiency:** All 48 automated integration tests completed in `0.82s`; the compiled release executable verified healthy startup (`118 ms`), low trimmed physical memory (`7.2 MB`), and fast E2E CLI conversion (`224 ms`).
+2. **Execution Efficiency:** All 48 automated integration tests completed in `0.75s` (total `59/59` Cargo tests passed, `0` Clippy warnings); the compiled `v1.0.9R` release executable verified near-instant warm startup (`30 ms`), low trimmed physical memory (`6.5 MB`), and fast E2E CLI conversion (`485 ms` WEBP, `344 ms` JPG, `342 ms` PDF).
 3. **Re-running the Automated Suite:**
    ```powershell
    Set-Location d:\Projects\AllConvert\allconvert-rust

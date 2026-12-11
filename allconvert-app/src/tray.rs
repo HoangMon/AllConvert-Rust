@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub enum TrayEvent {
     OpenMain,
     OpenWheel,
     OpenSettings,
-    Exit,
 }
 
 #[cfg(windows)]
@@ -359,6 +359,7 @@ mod win32_tray {
             // Purge any stale/ghost icon from a previous run with the same GUID
             remove_tray_icon(hwnd);
 
+            #[allow(clippy::manual_dangling_ptr)]
             let mut hicon = LoadIconW(hinstance, 1usize as *const u16);
             if hicon.is_null() {
                 hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);

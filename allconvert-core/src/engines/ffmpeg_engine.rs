@@ -276,10 +276,6 @@ impl FfmpegEngine {
     }
 
     /// 1-click FFmpeg installer with live streaming progress callback `(progress_0_to_1, detail_text)`.
-    pub fn download_ffmpeg_to_tools() -> Result<PathBuf, String> {
-        Self::download_ffmpeg_with_progress(|_, _| {})
-    }
-
     pub fn download_ffmpeg_with_progress(
         on_progress: impl Fn(f32, String),
     ) -> Result<PathBuf, String> {

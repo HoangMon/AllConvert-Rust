@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "allconvert-app"
-version = "1.0.0"
+version = "1.0.9"
 dependencies = [
  "allconvert-core",
  "eframe",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "allconvert-core"
-version = "1.0.0"
+version = "1.0.9"
 dependencies = [
  "chrono",
  "ico",

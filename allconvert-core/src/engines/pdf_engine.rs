@@ -66,9 +66,7 @@ impl PdfEngine {
         let orig_landscape = orig_w > orig_h;
         match preset.pdf_orientation {
             PdfPageOrientation::Auto => {
-                if orig_landscape && w < h {
-                    std::mem::swap(&mut w, &mut h);
-                } else if !orig_landscape && w > h {
+                if (orig_landscape && w < h) || (!orig_landscape && w > h) {
                     std::mem::swap(&mut w, &mut h);
                 }
             }

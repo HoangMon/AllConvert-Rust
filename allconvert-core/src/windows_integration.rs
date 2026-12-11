@@ -38,7 +38,7 @@ impl WindowsIntegration {
             } else {
                 let _ = run.delete_value(RUN_VALUE_NAME);
             }
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(windows))]
         {
@@ -62,12 +62,12 @@ impl WindowsIntegration {
             let exe_str = exe.display().to_string();
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-            // Gather all unique extensions declared across all presets
+            // Gather all unique, sanitized alphanumeric extensions declared across all presets
             let mut extensions = BTreeSet::new();
             for p in presets {
                 for ext in &p.input_types {
                     let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
-                    if !clean.is_empty() {
+                    if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric()) {
                         extensions.insert(clean);
                     }
                 }
@@ -160,7 +160,7 @@ impl WindowsIntegration {
                 .set_value("RegisteredExtensions", &registered_list.join(","))
                 .map_err(|e| e.to_string())?;
 
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(windows))]
         {
@@ -213,7 +213,7 @@ impl WindowsIntegration {
                 }
             }
             let legacy = format!(r"Software\Classes\*\shell\{SHELL_KEY_NAME}");
-            return hkcu.open_subkey(&legacy).is_ok();
+            hkcu.open_subkey(&legacy).is_ok()
         }
         #[cfg(not(windows))]
         false

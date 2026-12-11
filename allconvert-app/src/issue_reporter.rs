@@ -33,7 +33,10 @@ impl MachineSpecs {
         let (ram_total_gb, ram_avail_gb) = read_windows_memory_gb();
 
         Self {
-            app_version: format!("AllConvert-Rust v{} (x86_64-windows)", env!("CARGO_PKG_VERSION")),
+            app_version: format!(
+                "AllConvert-Rust {} (x86_64-windows)",
+                crate::updater::CURRENT_VERSION
+            ),
             os_name,
             cpu_name,
             cpu_cores,
@@ -220,11 +223,6 @@ impl FreezeWatchdog {
             .store(now_epoch_ms(), Ordering::Relaxed);
     }
 
-    pub fn end_frame(&self) {
-        self.in_frame_since_ms.store(0, Ordering::Relaxed);
-        self.reported.store(false, Ordering::Relaxed);
-    }
-
     /// RAII guard that arms the watchdog for the current frame and guarantees `end_frame()`
     /// runs even on early returns (holds cloned `Arc` handles so it never borrows `&self`).
     pub fn frame_guard(&self) -> FreezeFrameGuard {
@@ -323,7 +321,7 @@ fn show_yes_no_error_dialog(title: &str, message: &str) -> bool {
                 MB_YESNO | MB_ICONERROR,
             )
         };
-        return res == IDYES;
+        res == IDYES
     }
     #[cfg(not(windows))]
     {
@@ -371,7 +369,7 @@ fn read_windows_registry_specs() -> (String, String, String, String) {
             .map(|s| format!("v{}", s.trim()))
             .unwrap_or_else(|| "Unknown Driver".to_string());
 
-        return (os_name, cpu_name, gpu_name, gpu_driver);
+        (os_name, cpu_name, gpu_name, gpu_driver)
     }
     #[cfg(not(windows))]
     {
