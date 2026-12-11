@@ -64,6 +64,12 @@ struct FfmpegDownloadState {
     result: Option<Result<PathBuf, String>>,
 }
 
+enum DialogResult {
+    PickedFilesForPreset(Vec<PathBuf>, ConversionPreset),
+    ExportPresets(PathBuf),
+    ImportPresets(PathBuf),
+}
+
 struct FloatingWheelState {
     anchor_pos: egui::Pos2,
     category: FileCategory,
@@ -99,12 +105,18 @@ pub struct AllConvertApp {
     toast_message: Option<(String, bool)>,
     ffmpeg_download: Arc<Mutex<FfmpegDownloadState>>,
     is_downloading_ffmpeg: bool,
+    dialog_tx: std::sync::mpsc::Sender<DialogResult>,
+    dialog_rx: std::sync::mpsc::Receiver<DialogResult>,
+    dialog_open: Arc<std::sync::atomic::AtomicBool>,
     input_exts_buffer: String,
     last_edited_preset_id: String,
     selected_job_ids: HashSet<String>,
     wheel_edit_cat: FileCategory,
     wheel_edit_face: usize,
     wheel_edit_slice: usize,
+    home_drag_hover_files: Vec<PathBuf>,
+    home_wheel_hovered_slice: Option<DonutSlice>,
+    home_wheel_hovered_hub: bool,
     applied_dark_mode: Option<bool>,
     cached_palette: ThemePalette,
     started_at: std::time::Instant,
@@ -131,6 +143,7 @@ impl AllConvertApp {
 
         let drag_watcher =
             GlobalDragWatcher::start(settings.enable_ctrl_drag_wheel, cc.egui_ctx.clone());
+        let (dialog_tx, dialog_rx) = std::sync::mpsc::channel();
 
         let mut app = Self {
             settings,
@@ -158,12 +171,18 @@ impl AllConvertApp {
             toast_message: None,
             ffmpeg_download: Arc::new(Mutex::new(FfmpegDownloadState::default())),
             is_downloading_ffmpeg: false,
+            dialog_tx,
+            dialog_rx,
+            dialog_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_exts_buffer: String::new(),
             last_edited_preset_id: String::new(),
             selected_job_ids: HashSet::new(),
             wheel_edit_cat: FileCategory::Image,
             wheel_edit_face: 0,
             wheel_edit_slice: 0,
+            home_drag_hover_files: Vec::new(),
+            home_wheel_hovered_slice: None,
+            home_wheel_hovered_hub: false,
             applied_dark_mode: Some(initial_dark),
             cached_palette,
             started_at: std::time::Instant::now(),
@@ -215,21 +234,94 @@ impl AllConvertApp {
             .unwrap_or_default()
     }
 
-    fn pick_and_enqueue_files(&mut self, preset: ConversionPreset) {
-        if let Some(files) = rfd::FileDialog::new().pick_files() {
-            if !files.is_empty() {
-                self.donut_category = DonutProfileSelector::dominant_category(&files);
-                self.manager
-                    .enqueue_batch(files, preset, self.settings.clone());
+    fn pick_and_enqueue_files(&mut self, ctx: &egui::Context, preset: ConversionPreset) {
+        use std::sync::atomic::Ordering;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.dialog_tx.clone();
+        let open_flag = self.dialog_open.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new().pick_files();
+            open_flag.store(false, Ordering::SeqCst);
+            if let Some(files) = picked {
+                if !files.is_empty() {
+                    let _ = tx.send(DialogResult::PickedFilesForPreset(files, preset));
+                }
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn spawn_export_presets_dialog(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.dialog_tx.clone();
+        let open_flag = self.dialog_open.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let dest = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .set_file_name("allconvert_presets.json")
+                .save_file();
+            open_flag.store(false, Ordering::SeqCst);
+            if let Some(path) = dest {
+                let _ = tx.send(DialogResult::ExportPresets(path));
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn spawn_import_presets_dialog(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.dialog_tx.clone();
+        let open_flag = self.dialog_open.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let src = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file();
+            open_flag.store(false, Ordering::SeqCst);
+            if let Some(path) = src {
+                let _ = tx.send(DialogResult::ImportPresets(path));
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn poll_dialog_results(&mut self) {
+        while let Ok(res) = self.dialog_rx.try_recv() {
+            match res {
+                DialogResult::PickedFilesForPreset(files, preset) => {
+                    if !files.is_empty() {
+                        self.donut_category = DonutProfileSelector::dominant_category(&files);
+                        self.manager
+                            .enqueue_batch(files, preset, self.settings.clone());
+                    }
+                }
+                DialogResult::ExportPresets(dest) => {
+                    let _ = SettingsStore::export_presets(&self.settings.presets, &dest);
+                }
+                DialogResult::ImportPresets(src) => {
+                    if let Ok(imported) = SettingsStore::import_presets(&src) {
+                        self.settings.presets.extend(imported);
+                    }
+                }
             }
         }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let mut open_files_shortcut = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && i.key_pressed(Key::O) {
-                let p = self.current_preset();
-                self.pick_and_enqueue_files(p);
+                open_files_shortcut = true;
             }
             if i.modifiers.ctrl && i.key_pressed(Key::Space) {
                 self.view = if self.view == ActiveView::Wheel {
@@ -252,6 +344,10 @@ impl AllConvertApp {
                 self.view = ActiveView::Convert;
             }
         });
+        if open_files_shortcut {
+            let p = self.current_preset();
+            self.pick_and_enqueue_files(ctx, p);
+        }
 
         // Consume Tab cleanly when not typing in a text field so egui never cycles focus across random UI controls
         if !ctx.wants_keyboard_input() {
@@ -282,6 +378,30 @@ impl AllConvertApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let hovered: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .hovered_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        let is_hovering_os_drag = ctx.input(|i| !i.raw.hovered_files.is_empty());
+
+        if is_hovering_os_drag {
+            if !hovered.is_empty() {
+                let detected = DonutProfileSelector::dominant_category(&hovered);
+                if detected != self.donut_category {
+                    self.donut_category = detected;
+                    self.donut_face_idx = 0;
+                }
+                self.home_drag_hover_files = hovered;
+            }
+            // Keep 60fps smooth slice pop-out tracking while dragging a file from Windows Explorer
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        } else {
+            self.home_drag_hover_files.clear();
+        }
+
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -292,12 +412,28 @@ impl AllConvertApp {
         if !dropped.is_empty() {
             self.donut_category = DonutProfileSelector::dominant_category(&dropped);
             if self.view == ActiveView::Wheel {
-                self.pending_wheel_files = dropped;
+                if let Some(slice) = self.home_wheel_hovered_slice.clone() {
+                    self.manager
+                        .enqueue_batch(dropped, slice.preset, self.settings.clone());
+                    self.view = ActiveView::Convert;
+                } else if !self.home_wheel_hovered_hub {
+                    self.pending_wheel_files = dropped;
+                }
+            } else if self.home_wheel_hovered_hub {
+                // Dropped directly into the center hub of the embedded Radial Wheel -> Cancel!
+            } else if let Some(slice) = self.home_wheel_hovered_slice.clone() {
+                // Dropped onto a specific slice of the embedded Radial Wheel -> convert with that slice!
+                self.manager
+                    .enqueue_batch(dropped, slice.preset, self.settings.clone());
             } else {
+                // Dropped onto the queue / elsewhere -> convert with selected dropdown preset
                 let preset = self.current_preset();
                 self.manager
                     .enqueue_batch(dropped, preset, self.settings.clone());
             }
+            self.home_drag_hover_files.clear();
+            self.home_wheel_hovered_slice = None;
+            self.home_wheel_hovered_hub = false;
         }
     }
 
@@ -372,6 +508,9 @@ impl AllConvertApp {
         for ev in self.drag_watcher.drain_events() {
             match ev {
                 GlobalDragEvent::CtrlDragStarted { screen_x, screen_y } => {
+                    if self.dialog_open.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
                     let x = ((screen_x as f32 / ppp) - OVERLAY_SIZE * 0.5).max(8.0);
                     let y = ((screen_y as f32 / ppp) - OVERLAY_SIZE * 0.5).max(8.0);
                     self.floating_overlay = Some(FloatingWheelState {
@@ -764,7 +903,7 @@ impl eframe::App for AllConvertApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.freeze_watchdog.begin_frame();
+        let _frame_guard = self.freeze_watchdog.frame_guard();
         if self.applied_dark_mode != Some(self.settings.dark_mode) {
             self.cached_palette = apply_theme(ctx, self.settings.dark_mode);
             self.applied_dark_mode = Some(self.settings.dark_mode);
@@ -781,6 +920,7 @@ impl eframe::App for AllConvertApp {
                 .sync_from_presets(&self.settings.presets);
         }
         self.handle_shortcuts(ctx);
+        self.poll_dialog_results();
         self.handle_dropped_files(ctx);
         self.poll_ffmpeg_download();
         self.poll_global_drag_events(ctx);
@@ -890,7 +1030,6 @@ impl eframe::App for AllConvertApp {
                 ActiveView::Settings => self.render_settings_view(ui, &palette, &jobs),
                 ActiveView::Help => self.render_help_view(ui, &palette),
             });
-        self.freeze_watchdog.end_frame();
     }
 }
 
@@ -1046,7 +1185,7 @@ impl AllConvertApp {
 
                         if ui.add(primary_btn).clicked() {
                             let preset = self.current_preset();
-                            self.pick_and_enqueue_files(preset);
+                            self.pick_and_enqueue_files(ui.ctx(), preset);
                         }
 
                         let has_active = jobs
@@ -1223,22 +1362,67 @@ impl AllConvertApp {
                         Some(sum / jobs.len() as f32)
                     };
 
+                    // Track OS drag cursor live on the embedded Radial Wheel (identical to Ctrl+Drag!)
+                    let is_os_dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+                    let external_pointer = if is_os_dragging {
+                        let ppp = ui.ctx().pixels_per_point().max(0.5);
+                        let inner_origin = ui
+                            .ctx()
+                            .input(|i| i.viewport().inner_rect.map(|r| r.min));
+                        match (GlobalDragWatcher::cursor_screen_pos(), inner_origin) {
+                            (Some((sx, sy)), Some(orig)) => Some(egui::pos2(
+                                (sx as f32 / ppp) - orig.x,
+                                (sy as f32 / ppp) - orig.y,
+                            )),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    let center_title = if is_os_dragging && self.home_wheel_hovered_hub {
+                        if lang == Lang::Vi {
+                            "Hủy".to_string()
+                        } else {
+                            "Cancel".to_string()
+                        }
+                    } else if !self.home_drag_hover_files.is_empty() {
+                        let ext = self.home_drag_hover_files[0]
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_uppercase())
+                            .unwrap_or_else(|| self.donut_category.badge_label().to_string());
+                        format!("{} {}", self.home_drag_hover_files.len(), ext)
+                    } else {
+                        self.donut_category.badge_label().to_string()
+                    };
+                    let center_sub = if is_os_dragging && self.home_wheel_hovered_hub {
+                        if lang == Lang::Vi {
+                            "Thả để hủy"
+                        } else {
+                            "Drop to cancel"
+                        }
+                    } else {
+                        &face.title
+                    };
+
                     ui.vertical_centered(|ui| {
                         let out = show_donut_wheel_ex(
                             ui,
                             palette,
                             face,
-                            self.donut_category.badge_label(),
-                            &face.title,
+                            &center_title,
+                            center_sub,
                             132.0,
-                            avg_progress,
-                            None,
+                            if is_os_dragging { None } else { avg_progress },
+                            external_pointer,
                         );
+                        self.home_wheel_hovered_slice = out.hovered_slice;
+                        self.home_wheel_hovered_hub = out.hovered_hub;
                         if out.wheel_flipped {
                             self.donut_face_idx = (self.donut_face_idx + 1) % face_count;
                         }
                         if let Some(slice) = out.clicked_slice {
-                            self.pick_and_enqueue_files(slice.preset);
+                            self.pick_and_enqueue_files(ui.ctx(), slice.preset);
                         }
                         ui.label(
                             RichText::new(tr(lang, "label.drop_hint"))
@@ -1413,49 +1597,58 @@ impl AllConvertApp {
                         });
 
                     ui.vertical(|ui| {
+                        let col_w = ui.available_width().max(120.0);
+                        ui.set_width(col_w);
+
                         let fname = job
                             .input_path
                             .file_name()
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_default();
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(fname)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(palette.text_primary),
-                            );
 
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (st_key, st_fg, st_bg) = match job.status {
-                                    JobStatus::Queued => {
-                                        ("status.queued", palette.text_muted, palette.card_bg)
-                                    }
-                                    JobStatus::Running => {
-                                        ("status.running", palette.primary, palette.primary_soft)
-                                    }
-                                    JobStatus::Completed => {
-                                        ("status.completed", palette.success, palette.success_soft)
-                                    }
-                                    JobStatus::Failed => {
-                                        ("status.failed", palette.danger, palette.danger_soft)
-                                    }
-                                    JobStatus::Canceled => {
-                                        ("status.canceled", palette.warning, palette.warning_soft)
-                                    }
-                                };
-                                Frame::new()
-                                    .fill(st_bg)
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(tr(lang, st_key))
-                                                .size(11.0)
-                                                .strong()
-                                                .color(st_fg),
-                                        );
-                                    });
+                        // Top row: pin status badge on the right, truncate long filename with "..." on the left
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (st_key, st_fg, st_bg) = match job.status {
+                                JobStatus::Queued => {
+                                    ("status.queued", palette.text_muted, palette.card_bg)
+                                }
+                                JobStatus::Running => {
+                                    ("status.running", palette.primary, palette.primary_soft)
+                                }
+                                JobStatus::Completed => {
+                                    ("status.completed", palette.success, palette.success_soft)
+                                }
+                                JobStatus::Failed => {
+                                    ("status.failed", palette.danger, palette.danger_soft)
+                                }
+                                JobStatus::Canceled => {
+                                    ("status.canceled", palette.warning, palette.warning_soft)
+                                }
+                            };
+                            Frame::new()
+                                .fill(st_bg)
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(tr(lang, st_key))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(st_fg),
+                                    );
+                                });
+
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&fname)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&fname);
                             });
                         });
 
@@ -1466,11 +1659,38 @@ impl AllConvertApp {
                         };
                         ui.add(
                             egui::ProgressBar::new(job.progress)
+                                .desired_width(col_w)
                                 .desired_height(6.0)
                                 .fill(bar_color),
                         );
 
-                        ui.horizontal(|ui| {
+                        // Bottom row: pin action buttons on the right, truncate metadata with "..." on the left
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if can_select {
+                                let rm_btn = egui::Button::new(
+                                    RichText::new(tr(lang, "btn.remove_item"))
+                                        .size(11.0)
+                                        .color(palette.danger),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, palette.border_light));
+                                if ui.add(rm_btn).clicked() {
+                                    self.selected_job_ids.remove(&job.id);
+                                    self.manager.remove_job(&job.id);
+                                }
+                            }
+                            if job.status == JobStatus::Completed {
+                                if ui.small_button(tr(lang, "btn.open_folder")).clicked() {
+                                    WindowsIntegration::open_folder_and_select(&job.output_path);
+                                }
+                            } else if matches!(
+                                job.status,
+                                JobStatus::Failed | JobStatus::Canceled
+                            ) && ui.small_button(tr(lang, "btn.retry")).clicked()
+                            {
+                                self.manager.retry_job(&job.id, self.settings.clone());
+                            }
+
                             let meta = if job.status == JobStatus::Completed {
                                 format!(
                                     "{} • {} -> {} ({} ms)",
@@ -1486,35 +1706,16 @@ impl AllConvertApp {
                                     format_bytes(job.input_bytes)
                                 )
                             };
-                            ui.label(RichText::new(meta).size(11.5).color(palette.text_muted));
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if can_select {
-                                    let rm_btn = egui::Button::new(
-                                        RichText::new(tr(lang, "btn.remove_item"))
-                                            .size(11.0)
-                                            .color(palette.danger),
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&meta)
+                                            .size(11.5)
+                                            .color(palette.text_muted),
                                     )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0_f32, palette.border_light));
-                                    if ui.add(rm_btn).clicked() {
-                                        self.selected_job_ids.remove(&job.id);
-                                        self.manager.remove_job(&job.id);
-                                    }
-                                }
-                                if job.status == JobStatus::Completed {
-                                    if ui.small_button(tr(lang, "btn.open_folder")).clicked() {
-                                        WindowsIntegration::open_folder_and_select(
-                                            &job.output_path,
-                                        );
-                                    }
-                                } else if matches!(
-                                    job.status,
-                                    JobStatus::Failed | JobStatus::Canceled
-                                ) && ui.small_button(tr(lang, "btn.retry")).clicked()
-                                {
-                                    self.manager.retry_job(&job.id, self.settings.clone());
-                                }
+                                    .truncate(),
+                                )
+                                .on_hover_text(&meta);
                             });
                         });
 
@@ -1598,7 +1799,7 @@ impl AllConvertApp {
                         .enqueue_batch(files, slice.preset, self.settings.clone());
                     self.view = ActiveView::Convert;
                 } else {
-                    self.pick_and_enqueue_files(slice.preset);
+                    self.pick_and_enqueue_files(ui.ctx(), slice.preset);
                     self.view = ActiveView::Convert;
                 }
             }
@@ -2071,23 +2272,10 @@ impl AllConvertApp {
                             }
                         }
                         if ui.button(tr(lang, "btn.export")).clicked() {
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .add_filter("JSON", &["json"])
-                                .set_file_name("allconvert_presets.json")
-                                .save_file()
-                            {
-                                let _ = SettingsStore::export_presets(&self.settings.presets, &dest);
-                            }
+                            self.spawn_export_presets_dialog(ui.ctx());
                         }
                         if ui.button(tr(lang, "btn.import")).clicked() {
-                            if let Some(src) = rfd::FileDialog::new()
-                                .add_filter("JSON", &["json"])
-                                .pick_file()
-                            {
-                                if let Ok(imported) = SettingsStore::import_presets(&src) {
-                                    self.settings.presets.extend(imported);
-                                }
-                            }
+                            self.spawn_import_presets_dialog(ui.ctx());
                         }
                     });
                     ui.separator();

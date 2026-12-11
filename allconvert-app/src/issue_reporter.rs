@@ -224,6 +224,28 @@ impl FreezeWatchdog {
         self.in_frame_since_ms.store(0, Ordering::Relaxed);
         self.reported.store(false, Ordering::Relaxed);
     }
+
+    /// RAII guard that arms the watchdog for the current frame and guarantees `end_frame()`
+    /// runs even on early returns (holds cloned `Arc` handles so it never borrows `&self`).
+    pub fn frame_guard(&self) -> FreezeFrameGuard {
+        self.begin_frame();
+        FreezeFrameGuard {
+            in_frame_since_ms: self.in_frame_since_ms.clone(),
+            reported: self.reported.clone(),
+        }
+    }
+}
+
+pub struct FreezeFrameGuard {
+    in_frame_since_ms: Arc<AtomicU64>,
+    reported: Arc<AtomicBool>,
+}
+
+impl Drop for FreezeFrameGuard {
+    fn drop(&mut self) {
+        self.in_frame_since_ms.store(0, Ordering::Relaxed);
+        self.reported.store(false, Ordering::Relaxed);
+    }
 }
 
 fn now_epoch_ms() -> u64 {

@@ -176,6 +176,49 @@ impl GlobalDragWatcher {
         (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
     }
 
+    /// Returns `true` ONLY when the mouse press originated inside a Windows Explorer
+    /// file pane or the Windows Desktop (never in browsers, editors, or text boxes).
+    #[cfg(windows)]
+    fn is_file_shell_origin(x: i32, y: i32) -> bool {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT,
+        };
+
+        unsafe {
+            let child = WindowFromPoint(POINT { x, y });
+            if child.is_null() {
+                return false;
+            }
+
+            let mut buf = [0u16; 128];
+            let child_len = GetClassNameW(child, buf.as_mut_ptr(), buf.len() as i32) as usize;
+            let child_class = String::from_utf16_lossy(&buf[..child_len]);
+
+            // Never trigger when dragging/selecting text inside edit boxes (e.g. Explorer search/address bar)
+            if child_class.eq_ignore_ascii_case("Edit")
+                || child_class.contains("RichEdit")
+                || child_class.contains("TextBox")
+            {
+                return false;
+            }
+
+            let root = GetAncestor(child, GA_ROOT);
+            if root.is_null() {
+                return false;
+            }
+            let root_len = GetClassNameW(root, buf.as_mut_ptr(), buf.len() as i32) as usize;
+            let root_class = String::from_utf16_lossy(&buf[..root_len]);
+
+            // Only allow actual Windows Explorer windows or the Desktop — never Open/Save
+            // File Dialogs (`#32770`), browsers, editors, or other apps.
+            matches!(
+                root_class.as_str(),
+                "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW"
+            )
+        }
+    }
+
     fn poll_loop(
         enabled: Arc<AtomicBool>,
         overlay_open: Arc<AtomicBool>,
@@ -192,6 +235,7 @@ impl GlobalDragWatcher {
 
             let mut was_left_down = false;
             let mut origin = (0i32, 0i32);
+            let mut started_in_shell = false;
             let mut triggered_this_drag = false;
             let mut was_tab_down = false;
 
@@ -200,6 +244,7 @@ impl GlobalDragWatcher {
 
                 if !enabled.load(Ordering::Relaxed) {
                     was_left_down = false;
+                    started_in_shell = false;
                     triggered_this_drag = false;
                     continue;
                 }
@@ -212,9 +257,14 @@ impl GlobalDragWatcher {
 
                 if left_down && !was_left_down {
                     origin = cur;
+                    started_in_shell = Self::is_file_shell_origin(cur.0, cur.1);
                     triggered_this_drag = false;
                 } else if left_down && was_left_down {
-                    if !triggered_this_drag && !is_open && Self::is_key_down(VK_CONTROL) {
+                    if started_in_shell
+                        && !triggered_this_drag
+                        && !is_open
+                        && Self::is_key_down(VK_CONTROL)
+                    {
                         let dx = (cur.0 - origin.0) as f64;
                         let dy = (cur.1 - origin.1) as f64;
                         if (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD_PX {

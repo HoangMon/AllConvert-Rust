@@ -1,13 +1,13 @@
 # Empirical Performance Evaluation: Native Rust Architecture vs. Managed .NET 8 (C# WPF) for a Windows Desktop File Conversion Utility
 
-**Systems Under Test:** AllConvert Rust (`v1.0.3R`, Static CRT + Dual Graphics Backend) and AllConvert C# (`v2.3`, `.NET 8 WPF`)  
-**Evaluation Date:** December 10, 2026  
+**Systems Under Test:** AllConvert Rust (`v1.0.4R`, Static CRT + Dual Graphics Backend + Async File Dialogs) and AllConvert C# (`v2.3`, `.NET 8 WPF`)  
+**Evaluation Date:** December 11, 2026  
 
 ---
 
 ## Abstract
 
-This report presents an empirical comparative evaluation of two architectural implementations of the same Windows x64 desktop multimedia file conversion utility: a managed-runtime baseline built with **C# / .NET 8 WPF** and a native, garbage-collection-free reimplementation written in **Rust** (`eframe`/`egui` with primary OpenGL `glow` and automatic DirectX 12/WARP `wgpu` fallback, statically linked CRT `+crt-static`, native System Tray, and single-instance IPC). The evaluation examines four core systems metrics: distribution footprint, startup latency, background resident memory consumption, and end-to-end (E2E) file conversion latency and compression parity across representative image and PDF workloads. Measurements conducted on identical hardware and standardized test fixtures demonstrate that the Rust implementation reduces executable size by **8.3×** (`10.75 MB` vs. `89.05 MB`, zero VC++ Redistributable required), decreases mean startup latency by **43.9×** (`32 ms` vs. `1,404 ms`, and **19.4×** against C# warm launches at `622 ms`), lowers background physical resident memory (`WorkingSet`) by **28.6×** (`5.1 MB` vs. `146.1 MB`) while keeping the OpenGL context active, and accelerates E2E conversion tasks by **2.9× to 4.7×** with identical or superior compression efficiency.
+This report presents an empirical comparative evaluation of two architectural implementations of the same Windows x64 desktop multimedia file conversion utility: a managed-runtime baseline built with **C# / .NET 8 WPF** and a native, garbage-collection-free reimplementation written in **Rust** (`eframe`/`egui` with primary OpenGL `glow` and automatic DirectX 12/WARP `wgpu` fallback, statically linked CRT `+crt-static`, native System Tray, non-blocking file pickers, and single-instance IPC). The evaluation examines four core systems metrics: distribution footprint, startup latency, background resident memory consumption, and end-to-end (E2E) file conversion latency and compression parity across representative image and PDF workloads. Measurements conducted on identical hardware and standardized test fixtures demonstrate that the Rust implementation reduces executable size by **8.3×** (`10.79 MB` vs. `89.05 MB`, zero VC++ Redistributable required), decreases cold startup latency by **6.1×** (`468 ms` vs. `2,873 ms`) and warm startup latency by **16.0×** (`39 ms` vs. `625 ms`; overall mean `182 ms` vs. `1,374 ms`, **7.5× faster**), lowers background physical resident memory (`WorkingSet`) by **25.7×** (`5.7 MB` vs. `146.4 MB`) while keeping the OpenGL context active, and accelerates E2E conversion tasks by **2.9× to 4.9×** with identical or superior compression efficiency.
 
 ---
 
@@ -40,7 +40,7 @@ All measurements were executed sequentially on the same workstation under idle b
 
 ### 2.2. Test Fixture and Measurement Protocol
 
-- **Standardized Test Fixture:** A synthetic `2400 × 1600 px` PNG image (`629.6 KB`) combining a smooth linear color gradient with 40 high-contrast vector ellipses to exercise both smooth chroma compression and sharp edge preservation.
+- **Standardized Test Fixture:** A synthetic `2400 × 1600 px` PNG image (`625.3 KB`) combining a smooth linear color gradient with 40 high-contrast vector ellipses to exercise both smooth chroma compression and sharp edge preservation.
 - **Startup Latency & Resident Memory Protocol:** Executed over $N = 3$ consecutive runs per binary (capturing both cold-cache Run #1 and warm-cache Runs #2–#3). Startup latency was recorded using `System.Diagnostics.Stopwatch` from `Start-Process` invocation until the GUI window became available (`MainWindowHandle != 0`, polled at `15 ms` intervals). Each process was then held idle for `1,500 ms` to allow initialization and background memory trimming to settle before sampling `WorkingSet64` (physical resident memory) and `PrivateMemorySize64` (private virtual commit), followed by clean termination and a `400 ms` cooldown interval.
 - **End-to-End (E2E) Conversion Protocol:** Each application was invoked via its native CLI interface (`--conversion-preset` for C#, `--convert` for Rust) on isolated copies of the fixture across three representative workloads: `PNG → JPG`, `PNG → WEBP (lossy, Q = 85)`, and `PNG → PDF (A4)`. E2E latency measured total wall-clock time from process launch until the output file appeared and stabilized in size on disk.
 
@@ -52,8 +52,8 @@ All measurements were executed sequentially on the same workstation under idle b
 
 | Distribution Artifact | AllConvert C# (.NET 8) | AllConvert Rust | Improvement Factor |
 |---|---:|---:|---|
-| Primary Executable (`.exe`) | `89.05 MB` | **`10.75 MB`** *(includes `libwebp`, `PSD`, `RAW`, `EXR`, `+crt-static`, `glow` + `wgpu`, System Tray & IPC)* | **8.3× smaller (-87.9%)** |
-| Full Bundle with PDFium (`PDF → Image`) | `89.05 MB` *(embedded)* | **`17.64 MB`** *(`10.75 MB` + `6.89 MB`)* | **5.0× smaller (-80.2%)** |
+| Primary Executable (`.exe`) | `89.05 MB` | **`10.79 MB`** *(includes `libwebp`, `PSD`, `RAW`, `EXR`, `+crt-static`, `glow` + `wgpu`, System Tray & IPC)* | **8.3× smaller (-87.9%)** |
+| Full Bundle with PDFium (`PDF → Image`) | `89.05 MB` *(embedded)* | **`17.68 MB`** *(`10.79 MB` + `6.89 MB`)* | **5.0× smaller (-80.1%)** |
 
 Static CRT linking (`+crt-static`) eliminates `VCRUNTIME140.dll` and `api-ms-win-crt-*.dll` imports (verified via `objdump -p`), leaving only built-in Windows OS DLLs. Combined with the dual `glow` + `wgpu` (DX12/WARP) renderer, the single executable launches natively on clean Windows 10/11 machines and GPU-less virtual machines without requiring Visual C++ Redistributable.
 
@@ -61,18 +61,18 @@ Static CRT linking (`+crt-static`) eliminates `VCRUNTIME140.dll` and `api-ms-win
 
 | Metric ($N = 3$) | AllConvert C# (.NET 8 WPF) | AllConvert Rust (`egui`/`glow` + `wgpu`) | Comparison |
 |---|---:|---:|---|
-| Window Startup — Individual Runs | `2,968 / 683 / 560 ms` *(warm mean `622 ms`)* | **`36 / 30 / 31 ms`** | Tight variance (`±3 ms`) |
-| **Window Startup — Overall Mean ($N = 3$)** | `1,404 ms` | **`32 ms`** | **43.9× faster (-97.7%)** |
-| **Physical Resident RAM (`WorkingSet`)** | `146.1 MB` | **`5.1 MB`** | **28.6× lower (-96.5%)** |
-| Private Virtual Commit (`PrivateMemory`) | **`72.0 MB`** | `89.1 MB` | Rust `+17.1 MB` *(OpenGL driver commit)* |
+| Window Startup — Individual Runs | `2,873 / 623 / 627 ms` *(warm mean `625 ms`)* | **`468 / 32 / 46 ms`** *(warm mean `39 ms`)* | **6.1× faster cold**; **16.0× faster warm** |
+| **Window Startup — Overall Mean ($N = 3$)** | `1,374 ms` | **`182 ms`** | **7.5× faster (-86.8%)** |
+| **Physical Resident RAM (`WorkingSet`)** | `146.4 MB` | **`5.7 MB`** | **25.7× lower (-96.1%)** |
+| Private Virtual Commit (`PrivateMemory`) | **`72.5 MB`** | `89.0 MB` | Rust `+16.5 MB` *(OpenGL driver commit)* |
 
 ### 3.3. End-to-End Conversion Performance and Compression Parity (RQ4)
 
-| Workload (`2400 × 1600 PNG`, `629.6 KB`) | AllConvert C# (Latency / Output Size) | AllConvert Rust (Latency / Output Size) | Speedup & Compression Comparison |
+| Workload (`2400 × 1600 PNG`, `625.3 KB`) | AllConvert C# (Latency / Output Size) | AllConvert Rust (Latency / Output Size) | Speedup & Compression Comparison |
 |---|---:|---:|---|
-| **PNG → JPG** (`To Jpg`) | `1,477 ms` / `554.7 KB` | **`352 ms`** / **`477.5 KB`** | **4.20× faster**; `13.9%` smaller output |
-| **PNG → WEBP** (`To Webp`, lossy `Q = 85`) | `1,238 ms` / `178.5 KB` | **`432 ms`** / **`178.5 KB`** | **2.87× faster**; exact compression parity (`0%` delta) |
-| **PNG → PDF** (`To Pdf`, A4) | `1,354 ms` / `503.3 KB` | **`290 ms`** / **`427.6 KB`** | **4.67× faster**; `15.0%` smaller PDF output |
+| **PNG → JPG** (`To Jpg`) | `1,624 ms` / `231.2 KB` | **`329 ms`** / **`209.9 KB`** | **4.94× faster**; `9.2%` smaller output |
+| **PNG → WEBP** (`To Webp`, lossy `Q = 85`) | `1,512 ms` / `55.6 KB` | **`515 ms`** / **`55.6 KB`** | **2.94× faster**; exact compression parity (`0%` delta) |
+| **PNG → PDF** (`To Pdf`, A4) | `1,494 ms` / `212.9 KB` | **`358 ms`** / **`192.4 KB`** | **4.17× faster**; `9.6%` smaller PDF output |
 
 ---
 
@@ -80,21 +80,21 @@ Static CRT linking (`+crt-static`) eliminates `VCRUNTIME140.dll` and `api-ms-win
 
 ### 4.1. Root Causes of Startup and E2E Latency Reduction
 
-The **6.2×** cold-start advantage (`414 ms` vs. `2,579 ms`), **16.8×** warm-start advantage (`31 ms` vs. `520 ms`), and **2.9×–4.4×** speedup in E2E conversion stem directly from runtime architecture differences:
+The **6.1×** cold-start advantage (`468 ms` vs. `2,873 ms`), **16.0×** warm-start advantage (`39 ms` vs. `625 ms`), and **2.9×–4.9×** speedup in E2E conversion stem directly from runtime architecture differences:
 
-1. **Managed Runtime & Visual Tree Overhead (C# / .NET 8):** A self-contained `.NET 8` WPF executable must initialize the CLR, map bundled assemblies, JIT-compile startup code paths, and construct the WPF `VisualTree` and `ResourceDictionary` hierarchy prior to rendering the initial frame. On cold disk cache, this overhead exceeds `2.5 seconds`.
-2. **Ahead-of-Time Native Execution (Rust):** Compiled directly to x64 machine code with whole-program `fat LTO`, the Rust binary incurs zero VM startup or JIT overhead. Decoding, transformation, and encoding execute directly through native crates (`image`, `libwebp`, `lopdf`). Consequently, complete Rust E2E conversions (`319–426 ms`) finish faster than the C# baseline takes merely to display an empty window on warm cache (`520 ms`).
+1. **Managed Runtime & Visual Tree Overhead (C# / .NET 8):** A self-contained `.NET 8` WPF executable must initialize the CLR, map bundled assemblies, JIT-compile startup code paths, and construct the WPF `VisualTree` and `ResourceDictionary` hierarchy prior to rendering the initial frame. On cold disk cache, this overhead exceeds `2.8 seconds`.
+2. **Ahead-of-Time Native Execution (Rust):** Compiled directly to x64 machine code with whole-program `fat LTO`, the Rust binary incurs zero VM startup or JIT overhead. Decoding, transformation, and encoding execute directly through native crates (`image`, `libwebp`, `lopdf`). Consequently, complete Rust E2E conversions (`329–515 ms`) finish faster than the C# baseline takes merely to display an empty window on warm cache (`625 ms`).
 
 ### 4.2. Resident Memory Analysis: Working Set vs. Private Commit
 
-Results for RQ3 highlight the distinction between physical resident memory (`WorkingSet`: `5.7 MB` vs. `140.1 MB`) and private virtual commit (`PrivateMemory`: `88.4 MB` vs. `67.1 MB`):
+Results for RQ3 highlight the distinction between physical resident memory (`WorkingSet`: `5.7 MB` vs. `146.4 MB`) and private virtual commit (`PrivateMemory`: `89.0 MB` vs. `72.5 MB`):
 
-- Retaining a live **OpenGL (`egui`/`glow`)** context ensures zero re-initialization delay when restoring the window or triggering the global `Ctrl + Drag` radial wheel, which requires the GPU driver to maintain a committed virtual address range (`~88 MB`).
-- By removing redundant embedded fallback fonts (`default_fonts`), disabling unused framebuffer attachments (`depth_buffer`, `stencil_buffer`, `multisampling`), caching `ThemePalette` to prevent per-frame style allocations, and invoking Win32 `HeapCompact` together with `SetProcessWorkingSetSize(-1, -1)` during idle/background states, transient startup and shader-compilation pages are reclaimed from physical RAM. This reduces physical residency to **`5.7 MB`** (-95.9% vs. C#) without tearing down the OpenGL context.
+- Retaining a live **OpenGL (`egui`/`glow`)** context ensures zero re-initialization delay when restoring the window or triggering the global `Ctrl + Drag` radial wheel, which requires the GPU driver to maintain a committed virtual address range (`~89 MB`).
+- By removing redundant embedded fallback fonts (`default_fonts`), disabling unused framebuffer attachments (`depth_buffer`, `stencil_buffer`, `multisampling`), caching `ThemePalette` to prevent per-frame style allocations, and invoking Win32 `HeapCompact` together with `SetProcessWorkingSetSize(-1, -1)` during idle/background states, transient startup and shader-compilation pages are reclaimed from physical RAM. This reduces physical residency to **`5.7 MB`** (-96.1% vs. C#) without tearing down the OpenGL context.
 
 ### 4.3. Portability Trade-Off: Dual Graphics Backend (`glow` + `wgpu`)
 
-Adding `wgpu` (`DirectX 12 / Vulkan / Microsoft WARP` fallback with `ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`) alongside primary OpenGL (`glow`) and `+crt-static` increased the binary from `7.56 MB` to `10.67 MB` (`+3.11 MB`). This modest size trade-off completely resolves launch failures on clean Windows 10/11 installations and virtual machines lacking OpenGL 2.0+ or Visual C++ Redistributable, while preserving `31 ms` warm startup and `5.7 MB` background RAM on hardware-accelerated systems.
+Adding `wgpu` (`DirectX 12 / Vulkan / Microsoft WARP` fallback with `ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`) alongside primary OpenGL (`glow`) and `+crt-static` increased the binary from `7.56 MB` to `10.79 MB` (`+3.23 MB`). This modest size trade-off completely resolves launch failures on clean Windows 10/11 installations and virtual machines lacking OpenGL 2.0+ or Visual C++ Redistributable, while preserving `39 ms` warm startup and `5.7 MB` background RAM on hardware-accelerated systems.
 
 ---
 
@@ -109,10 +109,10 @@ Adding `wgpu` (`DirectX 12 / Vulkan / Microsoft WARP` fallback with `ALLOW_UNDER
 
 This empirical evaluation confirms that reimplementing **AllConvert** in **Rust** with static CRT linking and dual graphics fallback delivers substantial, measurable improvements across all primary desktop utility metrics:
 
-- **Compact, Zero-Dependency Distribution:** **8.3×** smaller executable (`10.75 MB`, zero `VCRUNTIME140.dll`) and **5.0×** smaller full bundle with PDFium (`17.64 MB`).
-- **Near-Instantaneous Launch:** **43.9×** faster mean startup (`32 ms` vs. `1,404 ms`, and **19.4×** faster than C# warm starts at `622 ms`).
-- **Minimal Background Footprint:** **28.6×** lower physical resident RAM (`5.1 MB` `WorkingSet`) while keeping the OpenGL context active.
-- **Superior E2E Throughput:** **2.9×–4.7×** faster end-to-end conversion with identical (`178.5 KB` lossy WebP) or smaller (`-13.9%` JPG, `-15.0%` PDF) output file sizes.
+- **Compact, Zero-Dependency Distribution:** **8.3×** smaller executable (`10.79 MB`, zero `VCRUNTIME140.dll`) and **5.0×** smaller full bundle with PDFium (`17.68 MB`).
+- **Near-Instantaneous Launch:** **6.1×** faster cold startup (`468 ms` vs. `2,873 ms`) and **16.0×** faster warm startup (`39 ms` vs. `625 ms`; overall mean `182 ms` vs. `1,374 ms`).
+- **Minimal Background Footprint:** **25.7×** lower physical resident RAM (`5.7 MB` `WorkingSet`) while keeping the OpenGL context active.
+- **Superior E2E Throughput:** **2.9×–4.9×** faster end-to-end conversion with identical (`55.6 KB` lossy WebP) or smaller (`-9.2%` JPG, `-9.6%` PDF) output file sizes.
 
 **Future Work:** Extend the benchmark suite to large parallel batch workloads (100–500 files), multi-page image-heavy PDF resizing/compression, and sustained CPU/GPU power consumption profiling during extended background residency.
 
