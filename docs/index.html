@@ -1,369 +1,359 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AllConvert Rust — Native Windows File Converter (v1.1.0R)</title>
-  <meta name="description" content="AllConvert Rust v1.1.0R: Native Rust Windows x64 file converter with global Ctrl+Drag Radial Wheel, 30 ms warm startup, 5.1 MB idle RAM, and 59/59 passing tests." />
+  <title>AllConvert Rust — High-Speed Native Windows File Converter (v1.1.0R)</title>
+  <meta name="description" content="AllConvert Rust v1.1.0R: Native Rust Windows x64 file converter with global Ctrl+Drag Radial Wheel, 30ms warm startup, 5.1 MB idle RAM, zero dependencies, and 50/50 verified test cases." />
   <link rel="icon" href="assets/AppIcon.ico" type="image/x-icon" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Quiet Top Navigation -->
+  <!-- Sticky Glass Navigation -->
   <header class="navbar">
     <div class="container nav-inner">
       <a href="#top" class="brand">
-        <img src="assets/AppIcon.ico" alt="AllConvert Rust" class="brand-icon" width="24" height="24" />
-        <span class="brand-name">AllConvert Rust</span>
-        <span class="meta-mono">v1.1.0R</span>
+        <img src="assets/AppIcon.ico" alt="AllConvert Rust Logo" class="brand-icon" width="32" height="32" />
+        <span class="brand-name">AllConvert <span class="accent">Rust</span></span>
+        <span class="version-pill">v1.1.0R</span>
       </a>
 
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#capabilities" data-i18n="nav.features">Tính năng</a>
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#features" data-i18n="nav.features">Tính năng</a>
+        <a href="#wheel-demo" data-i18n="nav.wheel">Vòng xoay</a>
         <a href="#benchmarks" data-i18n="nav.benchmarks">Hiệu năng</a>
         <a href="#formats" data-i18n="nav.formats">Định dạng</a>
         <a href="#download" data-i18n="nav.download">Tải xuống</a>
       </nav>
 
       <div class="nav-actions">
-        <button id="lang-toggle" class="ctrl-btn" type="button" aria-label="Switch language">VI</button>
-        <button id="theme-toggle" class="ctrl-btn" type="button" aria-label="Toggle theme">
-          <svg id="theme-icon-sun" class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/></svg>
-          <svg id="theme-icon-moon" class="icon-16 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        <button id="lang-toggle" class="icon-btn" type="button" aria-label="Switch language">VI</button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">
+          <svg id="theme-icon-sun" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" class="svg-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
-        <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" data-i18n="nav.cta">Tải v1.1.0R</a>
+        <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span data-i18n="nav.cta">Tải v1.1.0R</span>
+        </a>
       </div>
     </div>
   </header>
 
   <main id="top">
-    <!-- Asymmetric Split Hero -->
+    <!-- Hero Section -->
     <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
       <div class="container hero-grid">
         <div class="hero-copy">
-          <p class="hero-meta mono" data-i18n="hero.meta">Windows 10 / 11 x64 · 10.91 MB · Không cần runtime</p>
-
-          <h1 data-i18n="hero.title">Chuyển đổi tệp trực tiếp từ Windows Explorer trong 30 ms</h1>
-
-          <p class="hero-desc" data-i18n="hero.desc">
-            AllConvert Rust xử lý ảnh, PDF, video và âm thanh bằng mã máy native. Giữ phím tắt trên tệp bất kỳ để gọi vòng xoay chuyển đổi, hoặc dùng menu chuột phải lọc đúng theo đuôi tệp mà không cần quyền quản trị.
-          </p>
-
-          <div class="shortcut-row" aria-label="Primary shortcuts">
-            <span class="shortcut-item">
-              <kbd>Ctrl</kbd><span class="plus">+</span><kbd>Drag</kbd>
-              <span class="shortcut-label" data-i18n="sc.drag">Mở vòng xoay nhanh</span>
-            </span>
-            <span class="shortcut-item">
-              <kbd>Tab</kbd>
-              <span class="shortcut-label" data-i18n="sc.tab">Đổi mặt preset</span>
-            </span>
-            <span class="shortcut-item">
-              <kbd>Esc</kbd>
-              <span class="shortcut-label" data-i18n="sc.esc">Hủy</span>
-            </span>
+          <div class="eyebrow">
+            <span class="pulse-dot"></span>
+            <span data-i18n="hero.eyebrow">Native Rust • Windows x64 • Không cần cài runtime</span>
           </div>
 
-          <div class="hero-actions">
-            <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-md">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span data-i18n="hero.download">Tải AllConvert-Rust.exe</span>
+          <h1 data-i18n="hero.title">Chuyển đổi mọi tệp trong 30ms. Nhẹ, chuẩn xác, tức thì.</h1>
+          <p class="hero-desc" data-i18n="hero.desc">
+            AllConvert Rust là công cụ chuyển đổi tệp Ảnh, PDF, Video và Âm thanh viết thuần bằng Rust. Tích hợp vòng xoay nhanh <strong>Ctrl + Drag</strong> toàn hệ thống, menu chuột phải Windows Explorer theo từng loại tệp, tiêu thụ chỉ <strong>5.1 MB RAM</strong> khi chạy ngầm và đóng gói gọn trong <strong>10.91 MB</strong>.
+          </p>
+
+          <div class="hero-cta">
+            <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="hero.download">Tải bản Windows x64 (10.91 MB)</span>
             </a>
-            <a href="https://github.com/HoangMon/AllConvert-Rust" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-md" data-i18n="hero.github">Xem mã nguồn GitHub</a>
+            <a href="https://github.com/HoangMon/AllConvert-Rust" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-lg">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.73.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              <span data-i18n="hero.github">Mã nguồn GitHub</span>
+            </a>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-item">
+              <div class="stat-value mono">10.91 MB</div>
+              <div class="stat-label" data-i18n="stat.size">Tệp .exe duy nhất</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value mono">30 ms</div>
+              <div class="stat-label" data-i18n="stat.startup">Khởi động ấm</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value mono">5.1 MB</div>
+              <div class="stat-label" data-i18n="stat.ram">RAM chạy nền</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value mono">59 / 59</div>
+              <div class="stat-label" data-i18n="stat.tests">Test đạt 100%</div>
+            </div>
           </div>
         </div>
 
-        <!-- The One Bright Crafted Moment: Interactive Radial Wheel -->
-        <div class="wheel-surface" id="wheel-demo">
-          <div class="wheel-bar">
-            <div class="cat-group" role="tablist" aria-label="File categories">
-              <button class="cat-tab active" data-cat="image" type="button">IMG</button>
-              <button class="cat-tab" data-cat="document" type="button">PDF</button>
-              <button class="cat-tab" data-cat="video" type="button">VID</button>
-              <button class="cat-tab" data-cat="audio" type="button">AUD</button>
+        <!-- Interactive Live Radial Wheel Preview -->
+        <div id="wheel-demo" class="wheel-card">
+          <div class="wheel-card-header">
+            <div class="cat-tabs" role="tablist" aria-label="File Categories">
+              <button class="cat-pill active" data-cat="image" type="button">IMG</button>
+              <button class="cat-pill" data-cat="document" type="button">PDF</button>
+              <button class="cat-pill" data-cat="video" type="button">VID</button>
+              <button class="cat-pill" data-cat="audio" type="button">AUD</button>
             </div>
-            <button id="flip-face-btn" class="face-btn mono" type="button">Face 1/2</button>
+            <button id="flip-face-btn" class="face-badge" type="button">Face 1/2</button>
           </div>
 
-          <div class="wheel-stage" id="wheel-stage">
+          <div class="wheel-stage" id="wheel-stage" title="Scroll mouse wheel or click a slice">
             <svg id="radial-wheel-svg" viewBox="-190 -190 380 380" class="radial-svg" role="img" aria-label="Interactive Radial Conversion Wheel"></svg>
           </div>
 
-          <div class="wheel-footer">
-            <span id="wheel-status-text" data-i18n="wheel.hint">Di chuột vào lát cắt, cuộn để đổi mặt hoặc bấm để mô phỏng</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Pure Numeric Stat Row (tabular-nums, explicit comparisons, zero decoration) -->
-      <div class="container">
-        <div class="stat-row">
-          <div class="stat-cell">
-            <div class="stat-label" data-i18n="stat.size_lbl">Tệp thực thi</div>
-            <div class="stat-num mono">10.91 MB</div>
-            <div class="stat-delta mono" data-i18n="stat.size_cmp">Nhỏ hơn 8.2× so với bản C#</div>
-          </div>
-          <div class="stat-cell">
-            <div class="stat-label" data-i18n="stat.warm_lbl">Khởi động ấm</div>
-            <div class="stat-num mono">30 ms</div>
-            <div class="stat-delta mono" data-i18n="stat.warm_cmp">Nhanh hơn 18.3× so với 548 ms</div>
-          </div>
-          <div class="stat-cell">
-            <div class="stat-label" data-i18n="stat.ram_lbl">RAM chạy nền</div>
-            <div class="stat-num mono">5.1 MB</div>
-            <div class="stat-delta mono" data-i18n="stat.ram_cmp">Thấp hơn 29.0× so với 148.1 MB</div>
-          </div>
-          <div class="stat-cell">
-            <div class="stat-label" data-i18n="stat.test_lbl">Kiểm thử tự động</div>
-            <div class="stat-num mono">59 / 59</div>
-            <div class="stat-delta mono" data-i18n="stat.test_cmp">50/50 test case · 0 cảnh báo Clippy</div>
+          <div class="wheel-card-footer">
+            <span id="wheel-status-text" data-i18n="wheel.hint">Di chuột, cuộn để đổi mặt hoặc bấm lát cắt để thử chuyển đổi</span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Engineering Capabilities: Two-Column Hairline Spec List -->
-    <section id="capabilities" class="section">
+    <!-- Bento Feature Grid -->
+    <section id="features" class="section">
       <div class="container">
-        <div class="section-header">
-          <h2 data-i18n="cap.title">Kiến trúc cho thao tác tức thì trên Windows</h2>
-          <p data-i18n="cap.sub">Tách gọn thành hai crate Rust (allconvert-core và allconvert-app), tối ưu trực tiếp trên Win32 API và giữ bộ nhớ chạy nền ở mức tối thiểu.</p>
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="features.kicker">KIẾN TRÚC NATIVE RUST</span>
+          <h2 data-i18n="features.title">Thiết kế cho tốc độ và thao tác một chạm</h2>
+          <p data-i18n="features.subtitle">Mọi thành phần từ nhân xử lý ảnh, PDF, hộp thoại chọn tệp cho đến khay hệ thống đều được tối ưu trực tiếp trên Win32 API.</p>
         </div>
 
-        <div class="spec-grid">
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6m0 6v6M3 12h6m6 0h6"/></svg>
+        <div class="bento-grid">
+          <article class="feature-card">
+            <div class="feature-icon accent-blue">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f1.title">Vòng xoay Ctrl + Drag chỉ kích hoạt trên tệp</h3>
-              <p data-i18n="f1.desc">Chỉ bật khi kéo từ Windows Explorer hoặc Desktop, loại trừ trình duyệt, ô nhập văn bản và hộp thoại mở tệp. Di vào tâm để hủy, theo dõi tiến trình trực tiếp trên vòng tròn.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f1.title">Vòng xoay nhanh Ctrl + Drag</h3>
+            <p data-i18n="f1.desc">Giữ Ctrl và kéo tệp từ Windows Explorer hoặc Desktop để mở vòng xoay trong suốt ngay tại con trỏ. Kéo vào tâm để hủy, xem tiến trình trực tiếp ngay trên vòng tròn.</p>
+          </article>
 
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <article class="feature-card">
+            <div class="feature-icon accent-orange">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f2.title">PDF Engine thuần Rust và PDFium gốc</h3>
-              <p data-i18n="f2.desc">Đổi khổ giấy A4, A5, A3, Letter, Legal hoặc kích thước mm tùy chỉnh mà giữ nguyên vector, nén ảnh JPEG nhúng và xuất PDF ra ảnh bằng pdfium.dll mà không cần Ghostscript.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f2.title">PDF Engine thuần Rust & PDFium</h3>
+            <p data-i18n="f2.desc">Resize khổ giấy A4/A5/A3/Letter/Custom mm bảo toàn vector, nén ảnh nhúng giảm dung lượng và xuất PDF ra ảnh qua PDFium gốc — không cần cài Ghostscript.</p>
+          </article>
 
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <article class="feature-card">
+            <div class="feature-icon accent-purple">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f3.title">Google libwebp, PSD và hơn 400 định dạng RAW</h3>
-              <p data-i18n="f3.desc">Nén WebP lossy từ chất lượng 1 đến 99 và lossless ở 100, đọc PSD thuần Rust, giải mã RAW máy ảnh (CR2, NEF, ARW, DNG), HEIC, AVIF, EXR và xuất đa kích cỡ ICO.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f3.title">Nén WebP sâu & 400+ định dạng ảnh hiếm</h3>
+            <p data-i18n="f3.desc">Tích hợp sẵn Google libwebp nén lossy/lossless, giải mã PSD thuần Rust, 400+ định dạng Camera RAW (CR2, NEF, ARW, DNG), HEIC/AVIF, EXR và xuất đa kích cỡ ICO.</p>
+          </article>
 
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <article class="feature-card">
+            <div class="feature-icon accent-emerald">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f4.title">Chạy độc lập, Zero-Admin và IPC xác thực</h3>
-              <p data-i18n="f4.desc">Liên kết tĩnh +crt-static không cần VC++ Redistributable, tự chuyển dự phòng OpenGL sang DirectX 12/WARP trên máy ảo, menu chuột phải HKCU lọc đúng đuôi tệp và IPC nội bộ có token.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f4.title">Chạy độc lập, Zero-Admin & Bảo mật</h3>
+            <p data-i18n="f4.desc">Liên kết tĩnh CRT (+crt-static) không cần VC++ Redistributable, tự dự phòng đồ họa OpenGL → DirectX 12/WARP, menu chuột phải HKCU lọc đúng đuôi tệp và IPC xác thực token cục bộ.</p>
+          </article>
 
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/></svg>
+          <article class="feature-card">
+            <div class="feature-icon accent-pink">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f5.title">Một cửa sổ hàng đợi và khay hệ thống</h3>
-              <p data-i18n="f5.desc">Chọn nhiều tệp trong Explorer chỉ mở duy nhất một hàng đợi chạy song song rồi tự ẩn khi xong. Hộp thoại chọn tệp chạy trên luồng nền nên giao diện không bao giờ bị chặn.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f5.title">Single-Instance IPC & Khay hệ thống</h3>
+            <p data-i18n="f5.desc">Chọn hàng chục tệp cùng lúc trong Explorer chỉ mở duy nhất 1 cửa sổ hàng đợi song song và tự đóng khi xong. Chạy ngầm System Tray chỉ tốn 5.1 MB RAM.</p>
+          </article>
 
-          <div class="spec-item">
-            <div class="spec-icon">
-              <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <article class="feature-card">
+            <div class="feature-icon accent-cyan">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
             </div>
-            <div class="spec-body">
-              <h3 data-i18n="f6.title">Tự cập nhật GitHub Releases và tự tải FFmpeg</h3>
-              <p data-i18n="f6.desc">Kiểm tra bản phát hành mới (.exe, .zip, .rar), kiểm tra header PE và tự ghi đè an toàn bằng NTFS live rename rồi khởi động lại. FFmpeg tự luân phiên 3 máy chủ nếu quá tải.</p>
-            </div>
-          </div>
+            <h3 data-i18n="f6.title">Tự cập nhật GitHub & Báo cáo sự cố</h3>
+            <p data-i18n="f6.desc">Tự kiểm tra GitHub Releases (.exe / .zip / .rar), tải có thanh tiến trình, ghi đè an toàn bằng NTFS live rename rồi tự khởi động lại. Tích hợp tự tải FFmpeg 3 máy chủ dự phòng.</p>
+          </article>
         </div>
       </div>
     </section>
 
-    <!-- Empirical Benchmarks: Primary Comparison Chart + Compact Summary Column -->
-    <section id="benchmarks" class="section section-ruled">
+    <!-- Empirical Benchmarks Section -->
+    <section id="benchmarks" class="section section-alt">
       <div class="container">
-        <div class="section-header">
-          <h2 data-i18n="bench.title">Đo đạc thực nghiệm: Rust v1.1.0R so với C# .NET 8</h2>
-          <p data-i18n="bench.sub">Chạy tuần tự trên cùng máy Windows x64 (Intel Core i7-11800H, 15.6 GB RAM) với cùng tệp thử nghiệm PNG 2400×1600 (625.3 KB).</p>
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="bench.kicker">ĐÁNH GIÁ THỰC NGHIỆM (v1.1.0R)</span>
+          <h2 data-i18n="bench.title">AllConvert Rust vs. C# / .NET 8 WPF</h2>
+          <p data-i18n="bench.subtitle">Đo trực tiếp trên cùng máy Windows x64 (Intel Core i7-11800H, 15.6 GB RAM) với cùng tệp chuẩn PNG 2400×1600 (625.3 KB).</p>
         </div>
 
-        <div class="bench-layout">
-          <!-- Primary Wide Comparison Chart -->
-          <div class="bench-main">
-            <div class="bench-legend">
-              <span class="legend-item"><span class="legend-swatch accent"></span>AllConvert Rust (v1.1.0R)</span>
-              <span class="legend-item"><span class="legend-swatch neutral"></span>AllConvert C# (.NET 8 WPF)</span>
+        <div class="bench-grid">
+          <div class="bench-panel">
+            <h3 data-i18n="bench.sys_title">Tài nguyên hệ thống & Khởi động</h3>
+
+            <div class="metric-row">
+              <div class="metric-top">
+                <span data-i18n="bench.m_size">Dung lượng tệp .exe</span>
+                <span class="metric-badge">8.2× nhỏ hơn</span>
+              </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 12.2%"></div></div><span class="bar-val mono">10.91 MB</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">89.05 MB</span></div>
+              </div>
             </div>
 
-            <div class="chart-list">
-              <div class="chart-row">
-                <div class="chart-meta">
-                  <span data-i18n="bench.m_size">Dung lượng tệp .exe</span>
-                  <span class="mono chart-diff">-87.7% (8.2×)</span>
-                </div>
-                <div class="chart-bars">
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill accent" style="width: 12.2%"></div></div><span class="bar-val mono">10.91 MB</span></div>
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill neutral" style="width: 100%"></div></div><span class="bar-val mono muted">89.05 MB</span></div>
-                </div>
+            <div class="metric-row">
+              <div class="metric-top">
+                <span data-i18n="bench.m_warm">Khởi động ấm (Warm Startup)</span>
+                <span class="metric-badge">18.3× nhanh hơn</span>
               </div>
-
-              <div class="chart-row">
-                <div class="chart-meta">
-                  <span data-i18n="bench.m_warm">Khởi động ấm (N = 3)</span>
-                  <span class="mono chart-diff">-94.5% (18.3×)</span>
-                </div>
-                <div class="chart-bars">
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill accent" style="width: 5.5%"></div></div><span class="bar-val mono">30 ms</span></div>
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill neutral" style="width: 100%"></div></div><span class="bar-val mono muted">548 ms</span></div>
-                </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 5.5%"></div></div><span class="bar-val mono">30 ms</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">548 ms</span></div>
               </div>
+            </div>
 
-              <div class="chart-row">
-                <div class="chart-meta">
-                  <span data-i18n="bench.m_cold">Khởi động lạnh (Run #1)</span>
-                  <span class="mono chart-diff">-90.4% (10.4×)</span>
-                </div>
-                <div class="chart-bars">
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill accent" style="width: 9.6%"></div></div><span class="bar-val mono">339 ms</span></div>
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill neutral" style="width: 100%"></div></div><span class="bar-val mono muted">3,528 ms</span></div>
-                </div>
+            <div class="metric-row">
+              <div class="metric-top">
+                <span data-i18n="bench.m_cold">Khởi động lạnh (Cold Startup)</span>
+                <span class="metric-badge">10.4× nhanh hơn</span>
               </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 9.6%"></div></div><span class="bar-val mono">339 ms</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">3,528 ms</span></div>
+              </div>
+            </div>
 
-              <div class="chart-row">
-                <div class="chart-meta">
-                  <span data-i18n="bench.m_ram">RAM vật lý chạy nền (WorkingSet)</span>
-                  <span class="mono chart-diff">-96.6% (29.0×)</span>
-                </div>
-                <div class="chart-bars">
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill accent" style="width: 3.5%"></div></div><span class="bar-val mono">5.1 MB</span></div>
-                  <div class="bar-row"><div class="bar-track"><div class="bar-fill neutral" style="width: 100%"></div></div><span class="bar-val mono muted">148.1 MB</span></div>
-                </div>
+            <div class="metric-row">
+              <div class="metric-top">
+                <span data-i18n="bench.m_ram">RAM vật lý chạy nền (WorkingSet)</span>
+                <span class="metric-badge">29.0× thấp hơn</span>
+              </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 3.5%"></div></div><span class="bar-val mono">5.1 MB</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">148.1 MB</span></div>
               </div>
             </div>
           </div>
 
-          <!-- Secondary Narrow Table: E2E Conversions -->
-          <div class="bench-side">
-            <h3 data-i18n="bench.e2e_title">Chuyển đổi đầu-cuối (PNG 2400×1600)</h3>
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th data-i18n="tbl.task">Tác vụ</th>
-                  <th class="num">Rust</th>
-                  <th class="num">C#</th>
-                  <th class="num" data-i18n="tbl.speed">Tỉ lệ</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>PNG → JPG</td>
-                  <td class="num mono">315 ms</td>
-                  <td class="num mono muted">1,422 ms</td>
-                  <td class="num mono accent-ink">4.51×</td>
-                </tr>
-                <tr>
-                  <td>PNG → PDF (A4)</td>
-                  <td class="num mono">296 ms</td>
-                  <td class="num mono muted">1,337 ms</td>
-                  <td class="num mono accent-ink">4.52×</td>
-                </tr>
-                <tr>
-                  <td>PNG → WEBP</td>
-                  <td class="num mono">482 ms</td>
-                  <td class="num mono muted">1,331 ms</td>
-                  <td class="num mono accent-ink">2.76×</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="bench-panel">
+            <h3 data-i18n="bench.e2e_title">Tốc độ chuyển đổi đầu-cuối (PNG 2400×1600)</h3>
 
-            <p class="bench-note" data-i18n="bench.note">
-              Dung lượng tệp đầu ra của bản Rust nhỏ hơn 9.2% với JPG (209.9 KB so với 231.2 KB), nhỏ hơn 9.6% với PDF (192.4 KB so với 212.9 KB) và tương đương tuyệt đối với WebP lossy (55.6 KB).
-            </p>
+            <div class="metric-row">
+              <div class="metric-top">
+                <span>PNG → JPG (To Jpg)</span>
+                <span class="metric-badge">4.51× nhanh hơn · -9.2% size</span>
+              </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 22.1%"></div></div><span class="bar-val mono">315 ms</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">1,422 ms</span></div>
+              </div>
+            </div>
 
-            <div class="doc-links">
-              <a href="https://github.com/HoangMon/AllConvert-Rust/blob/main/BENCHMARK.md" target="_blank" rel="noopener noreferrer" data-i18n="bench.read_report">Xem báo cáo BENCHMARK.md</a>
-              <a href="https://github.com/HoangMon/AllConvert-Rust/blob/main/TEST_CASES.md" target="_blank" rel="noopener noreferrer" data-i18n="bench.read_tests">Xem 50 Test Cases (100% đạt)</a>
+            <div class="metric-row">
+              <div class="metric-top">
+                <span>PNG → PDF (A4)</span>
+                <span class="metric-badge">4.52× nhanh hơn · -9.6% size</span>
+              </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 22.1%"></div></div><span class="bar-val mono">296 ms</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">1,337 ms</span></div>
+              </div>
+            </div>
+
+            <div class="metric-row">
+              <div class="metric-top">
+                <span>PNG → WEBP (Lossy Q=85)</span>
+                <span class="metric-badge">2.76× nhanh hơn · 55.6 KB</span>
+              </div>
+              <div class="bar-group">
+                <div class="bar-line"><span class="bar-tag">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width: 36.2%"></div></div><span class="bar-val mono">482 ms</span></div>
+                <div class="bar-line"><span class="bar-tag muted">C# .NET 8</span><div class="bar-track"><div class="bar-fill cs" style="width: 100%"></div></div><span class="bar-val mono muted">1,331 ms</span></div>
+              </div>
+            </div>
+
+            <div class="bench-links">
+              <a href="https://github.com/HoangMon/AllConvert-Rust/blob/main/BENCHMARK.md" target="_blank" rel="noopener noreferrer" class="text-link">
+                <span data-i18n="bench.read_report">Đọc báo cáo BENCHMARK.md</span> →
+              </a>
+              <a href="https://github.com/HoangMon/AllConvert-Rust/blob/main/TEST_CASES.md" target="_blank" rel="noopener noreferrer" class="text-link">
+                <span data-i18n="bench.read_tests">Xem 50 Test Cases (100% PASS)</span> →
+              </a>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Supported Formats: Hairline Specification Table -->
+    <!-- Supported Formats Matrix -->
     <section id="formats" class="section">
       <div class="container">
-        <div class="section-header">
-          <h2 data-i18n="formats.title">Định dạng hỗ trợ</h2>
-          <p data-i18n="formats.sub">Xử lý ảnh và PDF trực tiếp không cần cài công cụ ngoài; video và âm thanh sử dụng FFmpeg tự tải một chạm.</p>
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="formats.kicker">ĐA ĐỊNH DẠNG TOÀN DIỆN</span>
+          <h2 data-i18n="formats.title">Hỗ trợ hàng trăm định dạng phổ biến & chuyên dụng</h2>
         </div>
 
-        <div class="format-list">
-          <div class="format-row">
-            <div class="format-cat">
-              <span class="cat-dot" style="background: var(--badge-img)"></span>
-              <span data-i18n="formats.img">Hình ảnh & RAW</span>
+        <div class="formats-grid">
+          <div class="format-box">
+            <div class="format-head">
+              <span class="format-dot blue"></span>
+              <h3 data-i18n="formats.img">Hình ảnh & Camera RAW</h3>
             </div>
-            <div class="format-items mono">PNG · JPG · JPEG · WEBP (lossy 1–99 / lossless) · AVIF · HEIC · ICO (16–256px) · TIFF · BMP · GIF · PSD · CR2 · NEF · ARW · DNG · EXR · HDR · QOI · TGA</div>
+            <div class="format-tags mono">
+              <span>PNG</span><span>JPG / JPEG</span><span>WEBP (Lossy/Lossless)</span><span>AVIF</span><span>HEIC / HEIF</span><span>ICO (16–256px)</span><span>TIFF</span><span>BMP</span><span>GIF</span><span>PSD</span><span>CR2 / NEF / ARW / DNG</span><span>EXR / HDR</span><span>QOI / TGA</span>
+            </div>
           </div>
 
-          <div class="format-row">
-            <div class="format-cat">
-              <span class="cat-dot" style="background: var(--badge-pdf)"></span>
-              <span data-i18n="formats.pdf">Tài liệu & PDF</span>
+          <div class="format-box">
+            <div class="format-head">
+              <span class="format-dot orange"></span>
+              <h3 data-i18n="formats.pdf">Tài liệu & Công cụ PDF</h3>
             </div>
-            <div class="format-items mono">PDF Resize (A4, A5, A3, Letter, Legal, Custom mm, Scale %) · PDF Compress · PDF → PNG / JPG (PDFium) · Image → PDF · TXT → PDF · Markdown → PDF</div>
+            <div class="format-tags mono">
+              <span>PDF Resize (A4/A5/A3/Letter/Legal)</span><span>Custom mm / Scale %</span><span>PDF Compress</span><span>PDF → PNG / JPG (PDFium)</span><span>Image → PDF</span><span>TXT → PDF</span><span>Markdown → PDF</span>
+            </div>
           </div>
 
-          <div class="format-row">
-            <div class="format-cat">
-              <span class="cat-dot" style="background: var(--badge-vid)"></span>
-              <span data-i18n="formats.vid">Video</span>
+          <div class="format-box">
+            <div class="format-head">
+              <span class="format-dot pink"></span>
+              <h3 data-i18n="formats.vid">Video (FFmpeg HWAccel)</h3>
             </div>
-            <div class="format-items mono">MP4 (H.264) · MKV · WEBM (VP9) · AVI · MOV · GIF (2-pass palette) · Scale 50% / 25% · Rotate 90° / 180° / 270° · NVENC / AMF / QSV</div>
+            <div class="format-tags mono">
+              <span>MP4 (H.264)</span><span>MKV</span><span>WEBM (VP9)</span><span>AVI</span><span>MOV</span><span>GIF (2-Pass Palette)</span><span>Scale 50% / 25%</span><span>Rotate 90°/180°/270°</span><span>NVENC / AMF / QSV</span>
+            </div>
           </div>
 
-          <div class="format-row">
-            <div class="format-cat">
-              <span class="cat-dot" style="background: var(--badge-aud)"></span>
-              <span data-i18n="formats.aud">Âm thanh</span>
+          <div class="format-box">
+            <div class="format-head">
+              <span class="format-dot emerald"></span>
+              <h3 data-i18n="formats.aud">Âm thanh (Lossy & Lossless)</h3>
             </div>
-            <div class="format-items mono">MP3 (64–320 kbps) · FLAC · WAV (PCM) · AAC · M4A · OGG · OPUS · Speed 0.5x–2.0x · Pitch semitones · Extract audio</div>
+            <div class="format-tags mono">
+              <span>MP3 (64–320 kbps)</span><span>FLAC (Lossless)</span><span>WAV (PCM)</span><span>AAC / M4A</span><span>OGG</span><span>OPUS</span><span>Speed 0.5x–2.0x</span><span>Pitch Semitones</span><span>Extract Audio</span>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Download Strip -->
-    <section id="download" class="section section-ruled">
-      <div class="container download-strip">
-        <div>
-          <h2 data-i18n="dl.title">Tải AllConvert Rust v1.1.0R cho Windows x64</h2>
-          <p class="dl-desc" data-i18n="dl.desc">Chạy trực tiếp AllConvert-Rust.exe mà không cần cài đặt, không cần .NET Runtime hay Visual C++ Redistributable.</p>
-        </div>
-        <div class="dl-actions">
-          <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-md">
-            <svg class="icon-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="dl.btn">Tải từ GitHub Releases</span>
-          </a>
-          <span class="meta-mono">v1.1.0R · 10.91 MB · Static CRT</span>
+    <!-- Download & Quick Start CTA -->
+    <section id="download" class="section section-alt">
+      <div class="container">
+        <div class="cta-banner">
+          <div class="cta-copy">
+            <span class="version-pill">AllConvert Rust v1.1.0R • Windows 10 / 11 (x64)</span>
+            <h2 data-i18n="dl.title">Sẵn sàng tăng tốc quy trình chuyển đổi tệp của bạn?</h2>
+            <p data-i18n="dl.desc">Tải về và chạy ngay — không cần cài .NET Runtime, không cần Visual C++ Redistributable, không cần quyền Administrator.</p>
+            <div class="steps-inline">
+              <div class="step-chip"><span class="step-num">1</span><span data-i18n="dl.s1">Tải bản Release v1.1.0R</span></div>
+              <div class="step-chip"><span class="step-num">2</span><span data-i18n="dl.s2">Mở AllConvert-Rust.exe</span></div>
+              <div class="step-chip"><span class="step-num">3</span><span data-i18n="dl.s3">Nhấn Ctrl + Drag hoặc chuột phải tệp</span></div>
+            </div>
+          </div>
+          <div class="cta-actions">
+            <a href="https://github.com/HoangMon/AllConvert-Rust/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="dl.btn">Tải xuống từ GitHub Releases</span>
+            </a>
+            <span class="cta-meta mono">SHA-verified PE • Static CRT • 0 Clippy Warnings</span>
+          </div>
         </div>
       </div>
     </section>
@@ -371,7 +361,10 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span class="footer-brand">AllConvert Rust · v1.1.0R</span>
+      <div class="footer-left">
+        <img src="assets/AppIcon.ico" alt="" width="22" height="22" class="brand-icon" />
+        <span><strong>AllConvert Rust</strong> · v1.1.0R</span>
+      </div>
       <div class="footer-links">
         <a href="https://github.com/HoangMon/AllConvert-Rust" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/HoangMon/AllConvert-Rust/releases" target="_blank" rel="noopener noreferrer">Releases</a>
