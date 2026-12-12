@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   const I18N = {
     vi: {
       "nav.features": "Tính năng",
