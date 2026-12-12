@@ -347,7 +347,10 @@ impl PdfEngine {
                 Operation::new("Q", vec![]),
             ],
         };
-        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let encoded_content = content
+            .encode()
+            .map_err(|e| format!("Failed to encode PDF image stream: {e}"))?;
+        let content_id = doc.add_object(Stream::new(dictionary! {}, encoded_content));
 
         let resources_id = doc.add_object(dictionary! {
             "XObject" => dictionary! {
@@ -447,7 +450,10 @@ impl PdfEngine {
             }
             ops.push(Operation::new("ET", vec![]));
             let content = Content { operations: ops };
-            let cid = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+            let encoded_page = content
+                .encode()
+                .map_err(|e| format!("Failed to encode PDF text stream: {e}"))?;
+            let cid = doc.add_object(Stream::new(dictionary! {}, encoded_page));
             let pid = doc.add_object(dictionary! {
                 "Type" => "Page",
                 "Parent" => pages_id,

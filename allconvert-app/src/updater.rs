@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const CURRENT_VERSION: &str = "v1.0.9R";
+pub const CURRENT_VERSION: &str = "v1.1.0R";
 const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/HoangMon/AllConvert-Rust/releases/latest";
 
