@@ -91,6 +91,7 @@ fn parse_cli() -> StartupLaunch {
 fn build_native_options(
     renderer: eframe::Renderer,
     start_hidden: bool,
+    prefer_software_warp: bool,
 ) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("AllConvert Rust")
@@ -107,13 +108,23 @@ fn build_native_options(
     }
 
     let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
-    wgpu_setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12
-        | eframe::wgpu::Backends::VULKAN
-        | eframe::wgpu::Backends::GL;
+    wgpu_setup.instance_descriptor.backends =
+        eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::VULKAN;
     wgpu_setup.instance_descriptor.flags =
         eframe::wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
-    wgpu_setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
-        // Rank adapters: Hardware/Virtual GPU first, then Microsoft Basic Render Driver (CPU WARP)
+    wgpu_setup.instance_descriptor.backend_options.dx12.shader_compiler =
+        eframe::wgpu::Dx12Compiler::Fxc;
+    wgpu_setup.device_descriptor = Arc::new(|adapter| {
+        let limits = eframe::wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        eframe::wgpu::DeviceDescriptor {
+            label: Some("allconvert_wgpu_device"),
+            required_features: eframe::wgpu::Features::default(),
+            required_limits: limits,
+            memory_hints: eframe::wgpu::MemoryHints::MemoryUsage,
+        }
+    });
+    wgpu_setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        // Rank adapters: Hardware/Virtual GPU first (or CPU WARP first when `prefer_software_warp`)
         let mut candidates: Vec<&eframe::wgpu::Adapter> = adapters
             .iter()
             .filter(|a| surface.map(|s| a.is_surface_supported(s)).unwrap_or(true))
@@ -121,12 +132,25 @@ fn build_native_options(
         if candidates.is_empty() {
             candidates = adapters.iter().collect();
         }
-        candidates.sort_by_key(|a| match a.get_info().device_type {
-            eframe::wgpu::DeviceType::DiscreteGpu => 0,
-            eframe::wgpu::DeviceType::IntegratedGpu => 1,
-            eframe::wgpu::DeviceType::VirtualGpu => 2,
-            eframe::wgpu::DeviceType::Cpu => 3,
-            eframe::wgpu::DeviceType::Other => 4,
+        candidates.sort_by_key(|a| {
+            let dt = a.get_info().device_type;
+            if prefer_software_warp {
+                match dt {
+                    eframe::wgpu::DeviceType::Cpu => 0,
+                    eframe::wgpu::DeviceType::VirtualGpu => 1,
+                    eframe::wgpu::DeviceType::IntegratedGpu => 2,
+                    eframe::wgpu::DeviceType::DiscreteGpu => 3,
+                    eframe::wgpu::DeviceType::Other => 4,
+                }
+            } else {
+                match dt {
+                    eframe::wgpu::DeviceType::DiscreteGpu => 0,
+                    eframe::wgpu::DeviceType::IntegratedGpu => 1,
+                    eframe::wgpu::DeviceType::VirtualGpu => 2,
+                    eframe::wgpu::DeviceType::Cpu => 3,
+                    eframe::wgpu::DeviceType::Other => 4,
+                }
+            }
         });
         candidates
             .first()
@@ -196,32 +220,43 @@ fn main() {
     let si_gl = single_instance.clone();
     let glow_res = eframe::run_native(
         "AllConvert Rust",
-        build_native_options(eframe::Renderer::Glow, hidden_gl),
+        build_native_options(eframe::Renderer::Glow, hidden_gl, false),
         Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_gl, si_gl)))),
     );
 
     if let Err(glow_err) = glow_res {
-        // 2. Automatic fallback to `wgpu` (DirectX 12 / DirectX 11 / Microsoft WARP software renderer)
-        //    so Windows 10/11 VMs (VMware, VirtualBox, Hyper-V, RDP) always launch cleanly!
+        // 2. Automatic fallback to `wgpu` (DirectX 12 hardware / Qualcomm Adreno / Vulkan)
         let launch_wgpu = parse_cli();
         let hidden_wgpu = launch_wgpu.start_hidden_in_tray;
         let si_wgpu = single_instance.clone();
         let wgpu_res = eframe::run_native(
             "AllConvert Rust",
-            build_native_options(eframe::Renderer::Wgpu, hidden_wgpu),
+            build_native_options(eframe::Renderer::Wgpu, hidden_wgpu, false),
             Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_wgpu, si_wgpu)))),
         );
 
         if let Err(wgpu_err) = wgpu_res {
-            let msg = format!(
-                "Failed to initialize graphics backend.\nOpenGL (glow): {glow_err}\nDirectX/WGPU: {wgpu_err}"
+            // 3. Last-resort software DX12 WARP (Microsoft Basic Render Driver) for headless/ARM/VM GPUs
+            let launch_warp = parse_cli();
+            let hidden_warp = launch_warp.start_hidden_in_tray;
+            let si_warp = single_instance.clone();
+            let warp_res = eframe::run_native(
+                "AllConvert Rust",
+                build_native_options(eframe::Renderer::Wgpu, hidden_warp, true),
+                Box::new(move |cc| Ok(Box::new(AllConvertApp::new(cc, launch_warp, si_warp)))),
             );
-            issue_reporter::prompt_and_report_issue(
-                "GFX",
-                "AllConvert Rust - Graphics Error",
-                "Graphics Backend Initialization Failed",
-                &msg,
-            );
+
+            if let Err(warp_err) = warp_res {
+                let msg = format!(
+                    "Failed to initialize graphics backend.\nOpenGL (glow): {glow_err}\nDirectX/WGPU: {wgpu_err}\nDX12 WARP: {warp_err}"
+                );
+                issue_reporter::prompt_and_report_issue(
+                    "GFX",
+                    "AllConvert Rust - Graphics Error",
+                    "Graphics Backend Initialization Failed",
+                    &msg,
+                );
+            }
         }
     }
 }

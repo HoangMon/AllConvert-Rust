@@ -77,15 +77,17 @@ impl GlobalDragWatcher {
         {
             use std::ffi::OsStr;
             use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Foundation::RECT;
             use windows_sys::Win32::Graphics::Dwm::{
                 DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
                 DWMWCP_DONOTROUND,
             };
+            use windows_sys::Win32::Graphics::Gdi::{CreateEllipticRgn, SetWindowRgn};
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                FindWindowW, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW,
-                SetWindowPos, GWL_EXSTYLE, GWL_STYLE, LWA_COLORKEY, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_BORDER, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+                FindWindowW, GetClientRect, GetWindowLongW, SetLayeredWindowAttributes,
+                SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, LWA_COLORKEY,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                WS_BORDER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
             };
 
             let mut wide: Vec<u16> = OsStr::new(window_title).encode_wide().collect();
@@ -118,6 +120,16 @@ impl GlobalDragWatcher {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
                     );
+
+                    // Clip the overlay HWND to a circle so outer square corners can never show
+                    let mut rc: RECT = std::mem::zeroed();
+                    if GetClientRect(hwnd, &mut rc) != 0 && rc.right > 0 && rc.bottom > 0 {
+                        let rgn = CreateEllipticRgn(0, 0, rc.right + 1, rc.bottom + 1);
+                        if !rgn.is_null() {
+                            // Ownership of `rgn` transfers to Windows upon success
+                            SetWindowRgn(hwnd, rgn, 1);
+                        }
+                    }
                 }
 
                 // Windows COLORREF is 0x00BBGGRR

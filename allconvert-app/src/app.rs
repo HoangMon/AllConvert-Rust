@@ -85,6 +85,8 @@ enum DialogResult {
     PickedFilesForPreset(Vec<PathBuf>, ConversionPreset),
     ExportPresets(PathBuf),
     ImportPresets(PathBuf),
+    PickedFfmpeg(PathBuf),
+    PickedPdfium(PathBuf),
 }
 
 struct FloatingWheelState {
@@ -122,6 +124,10 @@ pub struct AllConvertApp {
     toast_message: Option<(String, bool)>,
     ffmpeg_download: Arc<Mutex<FfmpegDownloadState>>,
     is_downloading_ffmpeg: bool,
+    ffmpeg_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pdfium_download: Arc<Mutex<FfmpegDownloadState>>,
+    is_downloading_pdfium: bool,
+    pdfium_cancel: Arc<std::sync::atomic::AtomicBool>,
     update_check_tx: std::sync::mpsc::Sender<UpdateCheckMsg>,
     update_check_rx: std::sync::mpsc::Receiver<UpdateCheckMsg>,
     is_checking_update: bool,
@@ -199,6 +205,10 @@ impl AllConvertApp {
             toast_message: None,
             ffmpeg_download: Arc::new(Mutex::new(FfmpegDownloadState::default())),
             is_downloading_ffmpeg: false,
+            ffmpeg_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pdfium_download: Arc::new(Mutex::new(FfmpegDownloadState::default())),
+            is_downloading_pdfium: false,
+            pdfium_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_check_tx,
             update_check_rx,
             is_checking_update: false,
@@ -250,11 +260,22 @@ impl AllConvertApp {
             }
         }
 
-        // Always check FFmpeg on startup; if missing, auto-download in background with live progress
-        if FfmpegEngine::find_ffmpeg(&app.settings.custom_ffmpeg_path).is_none() {
+        // Check FFmpeg on startup; only auto-download if user enabled `auto_download_ffmpeg`
+        if app.settings.auto_download_ffmpeg
+            && FfmpegEngine::find_ffmpeg(&app.settings.custom_ffmpeg_path).is_none()
+        {
             app.manager
                 .log("FFmpeg not found on startup — auto-downloading to local tools folder...");
             app.start_ffmpeg_download(cc.egui_ctx.clone());
+        }
+
+        // Optional PDFium auto-download on startup (off by default; user can also pick external dll)
+        if app.settings.auto_download_pdfium
+            && PdfEngine::find_pdfium_dll_with_custom(&app.settings.custom_pdfium_path).is_none()
+        {
+            app.manager
+                .log("pdfium.dll not found on startup — auto-downloading from mirror...");
+            app.start_pdfium_download(cc.egui_ctx.clone());
         }
 
         // Automatically check GitHub Releases in the background (delayed 1.5s so startup stays instant)
@@ -356,8 +377,78 @@ impl AllConvertApp {
                         self.settings.presets.extend(imported);
                     }
                 }
+                DialogResult::PickedFfmpeg(path) => {
+                    self.settings.custom_ffmpeg_path = path.to_string_lossy().to_string();
+                    let _ = SettingsStore::save(&self.settings);
+                    self.manager.log(format!(
+                        "Custom FFmpeg path set to {}",
+                        self.settings.custom_ffmpeg_path
+                    ));
+                    self.toast_message = Some((
+                        format!("FFmpeg: {}", self.settings.custom_ffmpeg_path),
+                        false,
+                    ));
+                }
+                DialogResult::PickedPdfium(path) => {
+                    self.settings.custom_pdfium_path = path.to_string_lossy().to_string();
+                    let _ = SettingsStore::save(&self.settings);
+                    self.manager.log(format!(
+                        "Custom PDFium path set to {}",
+                        self.settings.custom_pdfium_path
+                    ));
+                    self.toast_message = Some((
+                        format!("PDFium: {}", self.settings.custom_pdfium_path),
+                        false,
+                    ));
+                }
             }
         }
+    }
+
+    fn spawn_browse_ffmpeg_dialog(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.dialog_tx.clone();
+        let open_flag = self.dialog_open.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("FFmpeg Executable", &["exe"])
+                .pick_file();
+            open_flag.store(false, Ordering::SeqCst);
+            if let Some(path) = picked {
+                let _ = tx.send(DialogResult::PickedFfmpeg(path));
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn spawn_browse_pdfium_dialog(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering;
+        if self.dialog_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.dialog_tx.clone();
+        let open_flag = self.dialog_open.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("PDFium Library", &["dll"])
+                .pick_file();
+            open_flag.store(false, Ordering::SeqCst);
+            if let Some(path) = picked {
+                let _ = tx.send(DialogResult::PickedPdfium(path));
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn open_tools_folder(&self) {
+        let dir = SettingsStore::tools_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -481,20 +572,23 @@ impl AllConvertApp {
     }
 
     fn start_ffmpeg_download(&mut self, repaint_ctx: egui::Context) {
+        use std::sync::atomic::Ordering;
         if self.is_downloading_ffmpeg {
             return;
         }
         self.is_downloading_ffmpeg = true;
+        self.ffmpeg_cancel.store(false, Ordering::SeqCst);
         if let Ok(mut st) = self.ffmpeg_download.lock() {
             st.progress = 0.01;
             st.detail = String::new();
             st.result = None;
         }
         let state_arc = self.ffmpeg_download.clone();
+        let cancel_arc = self.ffmpeg_cancel.clone();
         std::thread::spawn(move || {
             let p_state = state_arc.clone();
             let p_ctx = repaint_ctx.clone();
-            let res = FfmpegEngine::download_ffmpeg_with_progress(move |pct, detail| {
+            let res = FfmpegEngine::download_ffmpeg_with_progress(cancel_arc, move |pct, detail| {
                 if let Ok(mut st) = p_state.lock() {
                     st.progress = pct;
                     st.detail = detail;
@@ -507,6 +601,63 @@ impl AllConvertApp {
             }
             repaint_ctx.request_repaint();
         });
+    }
+
+    fn cancel_ffmpeg_download(&mut self) {
+        self.ffmpeg_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.manager.log("Canceling FFmpeg download...");
+    }
+
+    fn start_pdfium_download(&mut self, repaint_ctx: egui::Context) {
+        use std::sync::atomic::Ordering;
+        if self.is_downloading_pdfium {
+            return;
+        }
+        self.is_downloading_pdfium = true;
+        self.pdfium_cancel.store(false, Ordering::SeqCst);
+        if let Ok(mut st) = self.pdfium_download.lock() {
+            st.progress = 0.01;
+            st.detail = String::new();
+            st.result = None;
+        }
+        let state_arc = self.pdfium_download.clone();
+        let cancel_arc = self.pdfium_cancel.clone();
+        std::thread::spawn(move || {
+            let p_state = state_arc.clone();
+            let p_ctx = repaint_ctx.clone();
+            let res = PdfEngine::download_pdfium_with_progress(cancel_arc, move |pct, detail| {
+                if let Ok(mut st) = p_state.lock() {
+                    st.progress = pct;
+                    st.detail = detail;
+                }
+                p_ctx.request_repaint();
+            });
+            if let Ok(mut st) = state_arc.lock() {
+                st.progress = if res.is_ok() { 1.0 } else { 0.0 };
+                st.result = Some(res);
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn cancel_pdfium_download(&mut self) {
+        self.pdfium_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.manager.log("Canceling PDFium download...");
+    }
+
+    fn pdfium_progress_label(&self, lang: Lang) -> (f32, String) {
+        if let Ok(st) = self.pdfium_download.lock() {
+            let text = match st.detail.as_str() {
+                "EXTRACTING" => tr(lang, "msg.pdfium_extracting").to_string(),
+                "INSTALLING" | "DONE" => tr(lang, "msg.pdfium_installing").to_string(),
+                "" => format!("{}...", tr(lang, "msg.pdfium_downloading")),
+                other => format!("{}: {}", tr(lang, "msg.pdfium_downloading"), other),
+            };
+            return (st.progress.clamp(0.0, 1.0), text);
+        }
+        (0.0, tr(lang, "msg.pdfium_downloading").to_string())
     }
 
     fn ffmpeg_progress_label(&self, lang: Lang) -> (f32, String) {
@@ -523,6 +674,7 @@ impl AllConvertApp {
     }
 
     fn poll_ffmpeg_download(&mut self) {
+        let lang = self.lang();
         if self.is_downloading_ffmpeg {
             if let Ok(mut st) = self.ffmpeg_download.lock() {
                 if let Some(res) = st.result.take() {
@@ -534,8 +686,37 @@ impl AllConvertApp {
                             self.toast_message =
                                 Some((format!("FFmpeg ready: {}", path.display()), false));
                         }
+                        Err(e) if e == "CANCELED" => {
+                            self.manager.log("FFmpeg download canceled by user.");
+                            self.toast_message =
+                                Some((tr(lang, "msg.ffmpeg_canceled").to_string(), false));
+                        }
                         Err(e) => {
                             self.manager.log(format!("FFmpeg download error: {e}"));
+                            self.toast_message = Some((e, true));
+                        }
+                    }
+                }
+            }
+        }
+        if self.is_downloading_pdfium {
+            if let Ok(mut st) = self.pdfium_download.lock() {
+                if let Some(res) = st.result.take() {
+                    self.is_downloading_pdfium = false;
+                    match res {
+                        Ok(path) => {
+                            self.manager
+                                .log(format!("PDFium downloaded to {}", path.display()));
+                            self.toast_message =
+                                Some((format!("PDFium ready: {}", path.display()), false));
+                        }
+                        Err(e) if e == "CANCELED" => {
+                            self.manager.log("PDFium download canceled by user.");
+                            self.toast_message =
+                                Some((tr(lang, "msg.pdfium_canceled").to_string(), false));
+                        }
+                        Err(e) => {
+                            self.manager.log(format!("PDFium download error: {e}"));
                             self.toast_message = Some((e, true));
                         }
                     }
@@ -1114,11 +1295,9 @@ impl AllConvertApp {
         }
 
         if !should_close {
-            let (cr, cg, cb) = if self.settings.dark_mode {
-                (30u8, 41u8, 58u8)
-            } else {
-                (240u8, 241u8, 243u8)
-            };
+            // Pure (0, 0, 0) maps to exact 0.0 in linear/sRGB/10-bit swapchains so AMD Radeon
+            // spatial dithering (e.g. Radeon 860M) never creates speckled pixels around the wheel.
+            let (cr, cg, cb) = (0u8, 0u8, 0u8);
             let chroma_bg = Color32::from_rgb(cr, cg, cb);
 
             let vp_id = egui::ViewportId::from_hash_of("allconvert_floating_radial_wheel");
@@ -1339,7 +1518,11 @@ impl eframe::App for AllConvertApp {
         let has_active = jobs
             .iter()
             .any(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running));
-        if has_active || self.is_downloading_ffmpeg || self.is_downloading_update {
+        if has_active
+            || self.is_downloading_ffmpeg
+            || self.is_downloading_pdfium
+            || self.is_downloading_update
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
@@ -1504,9 +1687,10 @@ impl AllConvertApp {
             self.selected_preset_idx = 0;
         }
 
-        // Live FFmpeg auto-download progress banner (only visible while downloading)
+        // Live FFmpeg / PDFium download progress banners (with instant Cancel button)
         if self.is_downloading_ffmpeg {
             let (pct, label) = self.ffmpeg_progress_label(lang);
+            let mut cancel_clicked = false;
             Frame::new()
                 .fill(palette.primary_soft)
                 .corner_radius(CornerRadius::same(8))
@@ -1520,14 +1704,73 @@ impl AllConvertApp {
                                 .strong()
                                 .color(palette.primary),
                         );
-                        ui.add(
-                            egui::ProgressBar::new(pct)
-                                .desired_height(16.0)
-                                .show_percentage()
-                                .fill(palette.primary),
-                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new(tr(lang, "btn.cancel_download"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.danger),
+                            )
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger));
+                            if ui.add(cancel_btn).clicked() {
+                                cancel_clicked = true;
+                            }
+                            ui.add(
+                                egui::ProgressBar::new(pct)
+                                    .desired_height(16.0)
+                                    .show_percentage()
+                                    .fill(palette.primary),
+                            );
+                        });
                     });
                 });
+            if cancel_clicked {
+                self.cancel_ffmpeg_download();
+            }
+            ui.add_space(8.0);
+        }
+
+        if self.is_downloading_pdfium {
+            let (pct, label) = self.pdfium_progress_label(lang);
+            let mut cancel_clicked = false;
+            Frame::new()
+                .fill(palette.primary_soft)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, palette.primary))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(label)
+                                .size(12.5)
+                                .strong()
+                                .color(palette.primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new(tr(lang, "btn.cancel_download"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.danger),
+                            )
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger));
+                            if ui.add(cancel_btn).clicked() {
+                                cancel_clicked = true;
+                            }
+                            ui.add(
+                                egui::ProgressBar::new(pct)
+                                    .desired_height(16.0)
+                                    .show_percentage()
+                                    .fill(palette.primary),
+                            );
+                        });
+                    });
+                });
+            if cancel_clicked {
+                self.cancel_pdfium_download();
+            }
             ui.add_space(8.0);
         }
 
@@ -2606,7 +2849,7 @@ impl AllConvertApp {
                     ui.add_space(8.0);
 
                     let ffmpeg_path = FfmpegEngine::find_ffmpeg(&self.settings.custom_ffmpeg_path);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr(lang, "settings.ffmpeg_status"));
                         match ffmpeg_path {
                             Some(p) => {
@@ -2620,38 +2863,76 @@ impl AllConvertApp {
                                 );
                             }
                             None => {
-                                if self.is_downloading_ffmpeg {
-                                    let (pct, label) = self.ffmpeg_progress_label(lang);
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(label)
-                                                .size(12.5)
-                                                .color(palette.primary),
-                                        );
-                                        ui.add(
-                                            egui::ProgressBar::new(pct)
-                                                .desired_width(280.0)
-                                                .desired_height(16.0)
-                                                .show_percentage()
-                                                .fill(palette.primary),
-                                        );
-                                    });
-                                } else {
+                                if !self.is_downloading_ffmpeg {
                                     ui.label(
                                         RichText::new(tr(lang, "msg.ffmpeg_missing"))
                                             .color(palette.warning),
                                     );
-                                    if ui.button(tr(lang, "btn.download_ffmpeg")).clicked() {
-                                        let ctx_clone = ui.ctx().clone();
-                                        self.start_ffmpeg_download(ctx_clone);
-                                    }
                                 }
                             }
                         }
                     });
 
-                    let pdfium_path = PdfEngine::find_pdfium_dll();
-                    ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut self.settings.auto_download_ffmpeg,
+                        tr(lang, "settings.auto_dl_ffmpeg"),
+                    );
+
+                    if self.is_downloading_ffmpeg {
+                        let (pct, label) = self.ffmpeg_progress_label(lang);
+                        let mut cancel_ff = false;
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .size(12.5)
+                                        .color(palette.primary),
+                                );
+                                ui.add(
+                                    egui::ProgressBar::new(pct)
+                                        .desired_width(280.0)
+                                        .desired_height(16.0)
+                                        .show_percentage()
+                                        .fill(palette.primary),
+                                );
+                            });
+                            let cancel_btn = egui::Button::new(
+                                RichText::new(tr(lang, "btn.cancel_download"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.danger),
+                            )
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger));
+                            if ui.add(cancel_btn).clicked() {
+                                cancel_ff = true;
+                            }
+                        });
+                        if cancel_ff {
+                            self.cancel_ffmpeg_download();
+                        }
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr(lang, "btn.download_ffmpeg")).clicked() {
+                                let ctx_clone = ui.ctx().clone();
+                                self.start_ffmpeg_download(ctx_clone);
+                            }
+                            if ui.button(tr(lang, "btn.browse_ffmpeg")).clicked() {
+                                self.spawn_browse_ffmpeg_dialog(ui.ctx());
+                            }
+                            if ui.button(tr(lang, "btn.open_tools_folder")).clicked() {
+                                self.open_tools_folder();
+                            }
+                        });
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    let pdfium_path =
+                        PdfEngine::find_pdfium_dll_with_custom(&self.settings.custom_pdfium_path);
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr(lang, "settings.pdfium_status"));
                         match pdfium_path {
                             Some(p) => {
@@ -2665,13 +2946,68 @@ impl AllConvertApp {
                                 );
                             }
                             None => {
-                                ui.label(
-                                    RichText::new(tr(lang, "msg.pdfium_missing"))
-                                        .color(palette.warning),
-                                );
+                                if !self.is_downloading_pdfium {
+                                    ui.label(
+                                        RichText::new(tr(lang, "msg.pdfium_missing"))
+                                            .color(palette.warning),
+                                    );
+                                }
                             }
                         }
                     });
+
+                    ui.checkbox(
+                        &mut self.settings.auto_download_pdfium,
+                        tr(lang, "settings.auto_dl_pdfium"),
+                    );
+
+                    if self.is_downloading_pdfium {
+                        let (pct, label) = self.pdfium_progress_label(lang);
+                        let mut cancel_pdf = false;
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .size(12.5)
+                                        .color(palette.primary),
+                                );
+                                ui.add(
+                                    egui::ProgressBar::new(pct)
+                                        .desired_width(280.0)
+                                        .desired_height(16.0)
+                                        .show_percentage()
+                                        .fill(palette.primary),
+                                );
+                            });
+                            let cancel_btn = egui::Button::new(
+                                RichText::new(tr(lang, "btn.cancel_download"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.danger),
+                            )
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger));
+                            if ui.add(cancel_btn).clicked() {
+                                cancel_pdf = true;
+                            }
+                        });
+                        if cancel_pdf {
+                            self.cancel_pdfium_download();
+                        }
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr(lang, "btn.download_pdfium")).clicked() {
+                                let ctx_clone = ui.ctx().clone();
+                                self.start_pdfium_download(ctx_clone);
+                            }
+                            if ui.button(tr(lang, "btn.browse_pdfium")).clicked() {
+                                self.spawn_browse_pdfium_dialog(ui.ctx());
+                            }
+                            if ui.button(tr(lang, "btn.open_tools_folder")).clicked() {
+                                self.open_tools_folder();
+                            }
+                        });
+                    }
 
                     ui.add_space(10.0);
                     ui.separator();

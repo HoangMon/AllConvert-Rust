@@ -11,6 +11,7 @@ path = "src/main.rs"
 allconvert-core = { path = "../allconvert-core" }
 eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu"] }
 egui = "0.31"
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
 ico = "0.4"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }

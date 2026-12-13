@@ -289,10 +289,11 @@ impl ConversionManager {
 
         // 2. Source is PDF & Target is Image -> Native PDFium renderer
         if in_ext == "pdf" && job.preset.output_type.category() == FileCategory::Image {
-            PdfEngine::render_pdf_to_images(
+            PdfEngine::render_pdf_to_images_with_custom(
                 &job.input_path,
                 &job.output_path,
                 &job.preset,
+                &settings.custom_pdfium_path,
                 on_progress,
             )?;
             return Ok(());

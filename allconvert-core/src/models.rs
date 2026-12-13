@@ -388,7 +388,10 @@ pub struct AppSettings {
     pub start_minimized_to_tray: bool,
     pub enable_ctrl_drag_wheel: bool,
     pub auto_check_updates: bool,
+    pub auto_download_ffmpeg: bool,
+    pub auto_download_pdfium: bool,
     pub custom_ffmpeg_path: String,
+    pub custom_pdfium_path: String,
     pub presets: Vec<ConversionPreset>,
     pub radial_wheel: crate::donut::RadialWheelConfig,
 }
@@ -410,7 +413,10 @@ impl Default for AppSettings {
             start_minimized_to_tray: true,
             enable_ctrl_drag_wheel: true,
             auto_check_updates: true,
+            auto_download_ffmpeg: true,
+            auto_download_pdfium: false,
             custom_ffmpeg_path: String::new(),
+            custom_pdfium_path: String::new(),
             presets: default_presets(),
             radial_wheel: crate::donut::RadialWheelConfig::default(),
         }

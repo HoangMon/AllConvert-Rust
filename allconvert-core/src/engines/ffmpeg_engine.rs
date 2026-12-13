@@ -20,6 +20,16 @@ impl FfmpegEngine {
             if p.is_file() {
                 return Some(p);
             }
+            if p.is_dir() {
+                let direct = p.join("ffmpeg.exe");
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let in_bin = p.join("bin").join("ffmpeg.exe");
+                if in_bin.is_file() {
+                    return Some(in_bin);
+                }
+            }
         }
 
         let mut candidates = Vec::new();
@@ -275,8 +285,10 @@ impl FfmpegEngine {
         None
     }
 
-    /// 1-click FFmpeg installer with live streaming progress callback `(progress_0_to_1, detail_text)`.
+    /// 1-click FFmpeg installer with live streaming progress callback `(progress_0_to_1, detail_text)`
+    /// and instant cancellation via `cancel_flag`.
     pub fn download_ffmpeg_with_progress(
+        cancel_flag: std::sync::Arc<AtomicBool>,
         on_progress: impl Fn(f32, String),
     ) -> Result<PathBuf, String> {
         let tools_dir = SettingsStore::tools_dir();
@@ -404,9 +416,30 @@ impl FfmpegEngine {
             .spawn()
             .map_err(|e| format!("Failed to start FFmpeg installer: {e}"))?;
 
+        let child_pid = child.id();
+        let done_flag = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_watch = cancel_flag.clone();
+        let done_watch = done_flag.clone();
+        std::thread::spawn(move || {
+            while !done_watch.load(Ordering::Relaxed) {
+                if cancel_watch.load(Ordering::Relaxed) {
+                    let mut kill = Command::new("taskkill");
+                    kill.args(["/F", "/T", "/PID", &child_pid.to_string()]);
+                    #[cfg(windows)]
+                    kill.creation_flags(CREATE_NO_WINDOW);
+                    let _ = kill.status();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
                 if let Some(rest) = line.strip_prefix("PROGRESS|") {
                     let mut parts = rest.splitn(2, '|');
                     if let (Some(p_str), Some(detail)) = (parts.next(), parts.next()) {
@@ -426,6 +459,15 @@ impl FfmpegEngine {
         }
 
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        done_flag.store(true, Ordering::Relaxed);
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&zip_path);
+            let _ = std::fs::remove_file(&tmp_exe);
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            return Err("CANCELED".to_string());
+        }
+
         if out.status.success() && dest_exe.is_file() {
             on_progress(1.0, "DONE".to_string());
             Ok(dest_exe)

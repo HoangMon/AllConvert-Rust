@@ -488,8 +488,30 @@ impl PdfEngine {
         Ok(())
     }
 
-    /// Searches for `pdfium.dll` next to the executable, in `%LOCALAPPDATA%\AllConvertRust\tools\`, or in the C# repo build.
+    /// Searches for `pdfium.dll` in an optional user-specified path/folder, next to the executable,
+    /// in `%LOCALAPPDATA%\AllConvertRust\tools\`, or in the C# repo build.
     pub fn find_pdfium_dll() -> Option<PathBuf> {
+        Self::find_pdfium_dll_with_custom("")
+    }
+
+    pub fn find_pdfium_dll_with_custom(custom_path: &str) -> Option<PathBuf> {
+        if !custom_path.trim().is_empty() {
+            let p = PathBuf::from(custom_path.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+            if p.is_dir() {
+                let direct = p.join("pdfium.dll");
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let in_bin = p.join("bin").join("pdfium.dll");
+                if in_bin.is_file() {
+                    return Some(in_bin);
+                }
+            }
+        }
+
         let mut candidates = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -507,6 +529,204 @@ impl PdfEngine {
         candidates.into_iter().find(|p| p.is_file())
     }
 
+    /// Optional multi-mirror `pdfium.dll` downloader (Windows x64) with live progress and instant cancellation.
+    /// Installs to `%LOCALAPPDATA%\AllConvertRust\tools\pdfium.dll`.
+    pub fn download_pdfium_with_progress(
+        cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        on_progress: impl Fn(f32, String),
+    ) -> Result<PathBuf, String> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::Ordering;
+
+        #[cfg(windows)]
+        use std::os::windows::process::CommandExt;
+        #[cfg(windows)]
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let tools_dir = SettingsStore::tools_dir();
+        std::fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
+        let dest_dll = tools_dir.join("pdfium.dll");
+        let run_id = uuid::Uuid::new_v4().simple().to_string();
+        let tgz_path = tools_dir.join(format!("pdfium_{run_id}.tgz"));
+        let extract_dir = tools_dir.join(format!("pdfium_extract_{run_id}"));
+        let tmp_dll = tools_dir.join(format!("pdfium_{run_id}.dll.tmp"));
+
+        on_progress(0.01, "Connecting...".to_string());
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             Add-Type -AssemblyName System.Net.Http; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             $mirrors = @( \
+                 'https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz', \
+                 'https://gh-proxy.com/https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz', \
+                 'https://mirror.ghproxy.com/https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz' \
+             ); \
+             $tgz = '{tgz}'; \
+             $ext = '{ext}'; \
+             $tmpDll = '{tmp_dll}'; \
+             $dest = '{dest}'; \
+             $handler = New-Object System.Net.Http.HttpClientHandler; \
+             $handler.AllowAutoRedirect = $true; \
+             $client = New-Object System.Net.Http.HttpClient($handler); \
+             $client.Timeout = [TimeSpan]::FromMinutes(10); \
+             $client.DefaultRequestHeaders.UserAgent.ParseAdd('AllConvert-Rust/1.1'); \
+             $installed = $false; \
+             $round = 0; \
+             try {{ \
+                 while (-not $installed) {{ \
+                     $round++; \
+                     for ($mi = 0; $mi -lt $mirrors.Length; $mi++) {{ \
+                         $url = $mirrors[$mi]; \
+                         $mLabel = ('Mirror ' + ($mi + 1) + '/' + $mirrors.Length + ' (#' + $round + ')'); \
+                         [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + '...')); \
+                         $resp = $null; \
+                         try {{ \
+                             $resp = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult(); \
+                             if (-not $resp.IsSuccessStatusCode) {{ \
+                                 [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + ' HTTP ' + [int]$resp.StatusCode + ' -> switching...')); \
+                                 $resp.Dispose(); \
+                                 Start-Sleep -Milliseconds 700; \
+                                 continue; \
+                             }} \
+                             $total = $resp.Content.Headers.ContentLength; \
+                             $inStream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult(); \
+                             $outStream = [System.IO.File]::Create($tgz); \
+                             $buf = New-Object byte[] 65536; \
+                             $readTotal = [int64]0; \
+                             $lastEmit = [DateTime]::UtcNow.AddSeconds(-1); \
+                             try {{ \
+                                 while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {{ \
+                                     $outStream.Write($buf, 0, $n); \
+                                     $readTotal += $n; \
+                                     $now = [DateTime]::UtcNow; \
+                                     if (($now - $lastEmit).TotalMilliseconds -ge 150) {{ \
+                                         $lastEmit = $now; \
+                                         $dlMb = [math]::Round($readTotal / 1MB, 1); \
+                                         if ($total -and $total -gt 0) {{ \
+                                             $totMb = [math]::Round($total / 1MB, 1); \
+                                             $pct = [math]::Min(0.86, ($readTotal / [double]$total) * 0.86); \
+                                             [Console]::WriteLine(('PROGRESS|' + $pct.ToString('F3', [Globalization.CultureInfo]::InvariantCulture) + '|' + $mLabel + ' - ' + $dlMb + ' / ' + $totMb + ' MB')); \
+                                         }} else {{ \
+                                             [Console]::WriteLine(('PROGRESS|0.40|' + $mLabel + ' - ' + $dlMb + ' MB')); \
+                                         }} \
+                                     }} \
+                                 }} \
+                             }} finally {{ \
+                                 $outStream.Close(); $inStream.Close(); $resp.Dispose(); \
+                             }} \
+                             [Console]::WriteLine('STAGE|0.90|EXTRACTING'); \
+                             if (Test-Path $ext) {{ Remove-Item -Recurse -Force $ext -ErrorAction SilentlyContinue }}; \
+                             New-Item -ItemType Directory -Force -Path $ext | Out-Null; \
+                             & tar.exe -xzf $tgz -C $ext; \
+                             $found = Get-ChildItem -Path $ext -Filter 'pdfium.dll' -Recurse | Select-Object -First 1; \
+                             if (-not $found) {{ throw 'pdfium.dll not found in archive'; }} \
+                             [Console]::WriteLine('STAGE|0.96|INSTALLING'); \
+                             Copy-Item -Force $found.FullName $tmpDll; \
+                             Move-Item -Force $tmpDll $dest; \
+                             [Console]::WriteLine('STAGE|1.00|DONE'); \
+                             $installed = $true; \
+                             break; \
+                         }} catch {{ \
+                             if ($resp) {{ $resp.Dispose() }}; \
+                             Remove-Item -Force $tgz -ErrorAction SilentlyContinue; \
+                             [Console]::WriteLine(('PROGRESS|0.02|' + $mLabel + ' failed -> next mirror...')); \
+                             Start-Sleep -Milliseconds 800; \
+                         }} \
+                     }} \
+                     if (-not $installed) {{ Start-Sleep -Seconds 2 }} \
+                 }} \
+             }} finally {{ \
+                 $client.Dispose(); \
+                 Remove-Item -Force $tgz -ErrorAction SilentlyContinue; \
+                 Remove-Item -Force $tmpDll -ErrorAction SilentlyContinue; \
+                 Remove-Item -Recurse -Force $ext -ErrorAction SilentlyContinue; \
+             }}",
+            tgz = tgz_path.display().to_string().replace('\'', "''"),
+            ext = extract_dir.display().to_string().replace('\'', "''"),
+            tmp_dll = tmp_dll.display().to_string().replace('\'', "''"),
+            dest = dest_dll.display().to_string().replace('\'', "''"),
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &ps_script,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start PDFium installer: {e}"))?;
+
+        let child_pid = child.id();
+        let done_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_watch = cancel_flag.clone();
+        let done_watch = done_flag.clone();
+        std::thread::spawn(move || {
+            while !done_watch.load(Ordering::Relaxed) {
+                if cancel_watch.load(Ordering::Relaxed) {
+                    let mut kill = Command::new("taskkill");
+                    kill.args(["/F", "/T", "/PID", &child_pid.to_string()]);
+                    #[cfg(windows)]
+                    kill.creation_flags(CREATE_NO_WINDOW);
+                    let _ = kill.status();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(rest) = line.strip_prefix("PROGRESS|") {
+                    let mut parts = rest.splitn(2, '|');
+                    if let (Some(p_str), Some(detail)) = (parts.next(), parts.next()) {
+                        if let Ok(p) = p_str.parse::<f32>() {
+                            on_progress(p.clamp(0.0, 0.99), detail.to_string());
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("STAGE|") {
+                    let mut parts = rest.splitn(2, '|');
+                    if let (Some(p_str), Some(stage)) = (parts.next(), parts.next()) {
+                        if let Ok(p) = p_str.parse::<f32>() {
+                            on_progress(p.clamp(0.0, 1.0), stage.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        done_flag.store(true, Ordering::Relaxed);
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tgz_path);
+            let _ = std::fs::remove_file(&tmp_dll);
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            return Err("CANCELED".to_string());
+        }
+
+        if out.status.success() && dest_dll.is_file() {
+            on_progress(1.0, "DONE".to_string());
+            Ok(dest_dll)
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(format!("PDFium download failed: {}", err.trim()))
+        }
+    }
+
     /// Renders PDF pages to images using native `pdfium.dll` (zero Ghostscript required!).
     pub fn render_pdf_to_images(
         input_path: &Path,
@@ -514,8 +734,18 @@ impl PdfEngine {
         preset: &ConversionPreset,
         on_progress: &dyn Fn(f32),
     ) -> Result<Vec<PathBuf>, String> {
-        let dll_path = Self::find_pdfium_dll().ok_or_else(|| {
-            "pdfium.dll not found next to executable or in tools folder. Place pdfium.dll beside AllConvert-Rust.exe to render PDF pages to images without Ghostscript.".to_string()
+        Self::render_pdf_to_images_with_custom(input_path, output_path, preset, "", on_progress)
+    }
+
+    pub fn render_pdf_to_images_with_custom(
+        input_path: &Path,
+        output_path: &Path,
+        preset: &ConversionPreset,
+        custom_pdfium_path: &str,
+        on_progress: &dyn Fn(f32),
+    ) -> Result<Vec<PathBuf>, String> {
+        let dll_path = Self::find_pdfium_dll_with_custom(custom_pdfium_path).ok_or_else(|| {
+            "pdfium.dll not found. Download via Settings -> External Tools or select your external pdfium.dll file/folder.".to_string()
         })?;
 
         let _guard = PDFIUM_LOCK.lock().map_err(|e| e.to_string())?;
