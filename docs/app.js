@@ -6,12 +6,12 @@
       "nav.benchmarks": "Hiệu năng",
       "nav.formats": "Định dạng",
       "nav.download": "Tải xuống",
-      "nav.cta": "Tải v1.1.0R",
+      "nav.cta": "Tải v1.1.1R",
       "hero.eyebrow": "Native Rust • Windows x64 • Không cần cài runtime",
-      "hero.title": "Chuyển đổi mọi tệp trong 30ms. Nhẹ, chuẩn xác, tức thì.",
+      "hero.title": "Chuyển đổi mọi tệp trong 31ms. Nhẹ, chuẩn xác, tức thì.",
       "hero.desc":
-        "AllConvert Rust là công cụ chuyển đổi tệp Ảnh, PDF, Video và Âm thanh viết thuần bằng Rust. Tích hợp vòng xoay nhanh <strong>Ctrl + Drag</strong> toàn hệ thống, menu chuột phải Windows Explorer theo từng loại tệp, tiêu thụ chỉ <strong>5.1 MB RAM</strong> khi chạy ngầm và đóng gói gọn trong <strong>10.91 MB</strong>.",
-      "hero.download": "Tải bản Windows x64 (10.91 MB)",
+        "AllConvert Rust là công cụ chuyển đổi tệp Ảnh, PDF, Video và Âm thanh viết thuần bằng Rust. Tích hợp vòng xoay nhanh <strong>Ctrl + Drag</strong> toàn hệ thống, menu chuột phải Windows Explorer theo từng loại tệp, tiêu thụ chỉ <strong>5.2 MB RAM</strong> khi chạy ngầm và đóng gói gọn trong <strong>11.42 MB</strong>.",
+      "hero.download": "Tải bản Windows x64 (11.42 MB)",
       "hero.github": "Mã nguồn GitHub",
       "stat.size": "Tệp .exe duy nhất",
       "stat.startup": "Khởi động ấm",
@@ -36,14 +36,14 @@
         "Tích hợp sẵn Google libwebp nén lossy/lossless, giải mã PSD thuần Rust, 400+ định dạng Camera RAW (CR2, NEF, ARW, DNG), HEIC/AVIF, EXR và xuất đa kích cỡ ICO.",
       "f4.title": "Chạy độc lập, Zero-Admin & Bảo mật",
       "f4.desc":
-        "Liên kết tĩnh CRT (+crt-static) không cần VC++ Redistributable, tự dự phòng đồ họa OpenGL → DirectX 12/WARP, menu chuột phải HKCU lọc đúng đuôi tệp và IPC xác thực token cục bộ.",
+        "Liên kết tĩnh CRT (+crt-static) không cần VC++ Redistributable, tự dự phòng 3 tầng OpenGL → DirectX 12 (FXC) → WARP (chạy mượt cả Snapdragon ARM64 & máy ảo), menu chuột phải HKCU và IPC xác thực token.",
       "f5.title": "Single-Instance IPC & Khay hệ thống",
       "f5.desc":
-        "Chọn hàng chục tệp cùng lúc trong Explorer chỉ mở duy nhất 1 cửa sổ hàng đợi song song và tự đóng khi xong. Chạy ngầm System Tray chỉ tốn 5.1 MB RAM.",
-      "f6.title": "Tự cập nhật GitHub & Báo cáo sự cố",
+        "Chọn hàng chục tệp cùng lúc trong Explorer chỉ mở duy nhất 1 cửa sổ hàng đợi song song và tự đóng khi xong. Chạy ngầm System Tray chỉ tốn 5.2 MB RAM.",
+      "f6.title": "Tự cập nhật GitHub & Quản lý FFmpeg / PDFium",
       "f6.desc":
-        "Tự kiểm tra GitHub Releases (.exe / .zip / .rar), tải có thanh tiến trình, ghi đè an toàn bằng NTFS live rename rồi tự khởi động lại. Tích hợp tự tải FFmpeg 3 máy chủ dự phòng.",
-      "bench.kicker": "ĐÁNH GIÁ THỰC NGHIỆM (v1.1.0R)",
+        "Tự kiểm tra GitHub Releases (.exe / .zip / .rar), ghi đè an toàn bằng NTFS live rename rồi khởi động lại. Hỗ trợ tự tải FFmpeg & pdfium.dll 3 mirror có nút hủy tải tức thì hoặc trỏ tệp tải ngoài.",
+      "bench.kicker": "ĐÁNH GIÁ THỰC NGHIỆM (v1.1.1R)",
       "bench.title": "AllConvert Rust vs. C# / .NET 8 WPF",
       "bench.subtitle":
         "Đo trực tiếp trên cùng máy Windows x64 (Intel Core i7-11800H, 15.6 GB RAM) với cùng tệp chuẩn PNG 2400×1600 (625.3 KB).",
@@ -64,7 +64,7 @@
       "dl.title": "Sẵn sàng tăng tốc quy trình chuyển đổi tệp của bạn?",
       "dl.desc":
         "Tải về và chạy ngay — không cần cài .NET Runtime, không cần Visual C++ Redistributable, không cần quyền Administrator.",
-      "dl.s1": "Tải bản Release v1.1.0R",
+      "dl.s1": "Tải bản Release v1.1.1R",
       "dl.s2": "Mở AllConvert-Rust.exe",
       "dl.s3": "Nhấn Ctrl + Drag hoặc chuột phải tệp",
       "dl.btn": "Tải xuống từ GitHub Releases",
@@ -75,12 +75,12 @@
       "nav.benchmarks": "Benchmarks",
       "nav.formats": "Formats",
       "nav.download": "Download",
-      "nav.cta": "Download v1.1.0R",
+      "nav.cta": "Download v1.1.1R",
       "hero.eyebrow": "Native Rust • Windows x64 • Zero Dependencies",
-      "hero.title": "Convert Any File in 30ms. Lean, Accurate, Instant.",
+      "hero.title": "Convert Any File in 31ms. Lean, Accurate, Instant.",
       "hero.desc":
-        "AllConvert Rust is a pure-Rust Windows x64 converter for Images, PDFs, Video, and Audio. Features a system-wide <strong>Ctrl + Drag</strong> Radial Wheel, per-extension Explorer context menus, just <strong>5.1 MB</strong> idle RAM, and a single <strong>10.91 MB</strong> portable binary.",
-      "hero.download": "Download Windows x64 (10.91 MB)",
+        "AllConvert Rust is a pure-Rust Windows x64 converter for Images, PDFs, Video, and Audio. Features a system-wide <strong>Ctrl + Drag</strong> Radial Wheel, per-extension Explorer context menus, just <strong>5.2 MB</strong> idle RAM, and a single <strong>11.42 MB</strong> portable binary.",
+      "hero.download": "Download Windows x64 (11.42 MB)",
       "hero.github": "GitHub Repository",
       "stat.size": "Single .exe Binary",
       "stat.startup": "Warm Startup",
@@ -105,14 +105,14 @@
         "Built-in Google libwebp lossy/lossless encoding, pure-Rust PSD decoding, 400+ Camera RAW formats (CR2, NEF, ARW, DNG), HEIC/AVIF, EXR, and multi-size Windows ICO export.",
       "f4.title": "Portable, Zero-Admin & Hardened",
       "f4.desc":
-        "Static CRT (+crt-static) with zero VC++ Redistributable dependency, OpenGL → DirectX 12/WARP fallback, per-extension HKCU Explorer menu, and token-authenticated local IPC.",
+        "Static CRT (+crt-static) with zero VC++ Redistributable dependency, 3-tier OpenGL → DirectX 12 (FXC) → WARP fallback (works on Snapdragon ARM64 & VMs), per-extension HKCU Explorer menu, and token-authenticated local IPC.",
       "f5.title": "Single-Instance IPC & System Tray",
       "f5.desc":
-        "Selecting dozens of files in Explorer opens only one parallel batch queue and auto-closes when finished. Runs quietly in the System Tray using just 5.1 MB physical RAM.",
-      "f6.title": "GitHub Auto-Updater & Diagnostics",
+        "Selecting dozens of files in Explorer opens only one parallel batch queue and auto-closes when finished. Runs quietly in the System Tray using just 5.2 MB physical RAM.",
+      "f6.title": "GitHub Auto-Updater & FFmpeg / PDFium Manager",
       "f6.desc":
-        "Automatically checks GitHub Releases (.exe / .zip / .rar), downloads with live progress, atomically self-replaces via NTFS live rename, and restarts with a completion notice.",
-      "bench.kicker": "EMPIRICAL EVALUATION (v1.1.0R)",
+        "Automatically checks GitHub Releases (.exe / .zip / .rar), self-replaces via NTFS live rename, and restarts. Includes cancellable 3-mirror FFmpeg & pdfium.dll downloaders plus external file/folder pickers.",
+      "bench.kicker": "EMPIRICAL EVALUATION (v1.1.1R)",
       "bench.title": "AllConvert Rust vs. C# / .NET 8 WPF",
       "bench.subtitle":
         "Measured sequentially on identical Windows x64 hardware (Intel Core i7-11800H, 15.6 GB RAM) using the same 2400×1600 PNG fixture (625.3 KB).",
@@ -133,7 +133,7 @@
       "dl.title": "Ready to accelerate your daily file conversions?",
       "dl.desc":
         "Download and run immediately — no .NET Runtime, no Visual C++ Redistributable, and no Administrator privileges required.",
-      "dl.s1": "Download v1.1.0R Release",
+      "dl.s1": "Download v1.1.1R Release",
       "dl.s2": "Launch AllConvert-Rust.exe",
       "dl.s3": "Use Ctrl + Drag or Right-Click in Explorer",
       "dl.btn": "Download from GitHub Releases",
@@ -476,7 +476,7 @@
       if (simProgress >= 1) {
         clearInterval(simTimer);
         simTimer = null;
-        statusEl.textContent = `${I18N[currentLang]["wheel.done"]} ${simTarget} (315 ms)`;
+        statusEl.textContent = `${I18N[currentLang]["wheel.done"]} ${simTarget} (312 ms)`;
         setTimeout(() => {
           simProgress = null;
           renderWheel();
